@@ -158,6 +158,22 @@ const reply = session.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", para
 
 Cassettes are plain JSON: a lossless, ordered log of every message. See [spec/cassette.md](spec/cassette.md).
 
+## How mcptape compares
+
+mcptape tests **agents**: what a real client does against MCP servers. Related tools mostly test the **servers**.
+
+| | mcptape | [MCPSpec](https://github.com/light-handle/mcpspec) | [MCP Inspector](https://github.com/modelcontextprotocol/inspector) |
+|---|---|---|---|
+| What's under test | The agent (client) | The server | The server, by hand |
+| How a recording is made | Transparent proxy: your real agent runs unchanged | Calls you type in MCPSpec's REPL (`.call …`) | n/a |
+| Replay | Serves the recording to your agent as the server | Mock server from a recording; or re-runs calls against a new server version | n/a |
+| Diff | Two agent runs: added, removed or changed tool calls, aligned | Recording vs. new server version | n/a |
+| Server notifications and sampling/elicitation callbacks | Recorded and replayed in position | Not mentioned in its README | Interactive |
+| Secret redaction | On by default, at record time | Not mentioned in its README | n/a |
+| Also does | | Security audit, quality score, YAML assertions, web UI | Interactive debugging |
+
+These tools fit together. Use MCPSpec or the Inspector to check that your server behaves, and mcptape to check that your agent keeps behaving when the model, prompt or tools change. [mcp-testkit](https://github.com/agentspan-ai/mcp-testkit), a server with fixed, predictable tools, is a good server to record against.
+
 ## Status and roadmap
 
 v0.2 covers stdio, Streamable HTTP, redaction, server-initiated requests and CI. See [ROADMAP.md](ROADMAP.md).
