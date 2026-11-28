@@ -30,7 +30,7 @@ $ mcptape diff golden.json latest.json
 ## Install
 
 ```sh
-npm install -g mcptape
+npm install -g @mcptape/cli
 ```
 
 ## Quick start: one config for local dev and CI
@@ -142,7 +142,7 @@ The action writes a table of changed calls to the job summary and fails the step
 ## As a library
 
 ```ts
-import { readCassette, replay, diffCassettes, ReplaySession } from "mcptape";
+import { readCassette, replay, diffCassettes, ReplaySession } from "@mcptape/cli";
 
 const session = new ReplaySession(await readCassette("tape.json"));
 const reply = session.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add", arguments: { a: 1, b: 2 } } });

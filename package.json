@@ -1,5 +1,5 @@
 {
-  "name": "mcptape",
+  "name": "@mcptape/cli",
   "version": "0.2.0",
   "description": "Record and replay MCP stdio sessions for deterministic agent tests",
   "directories": {
@@ -47,5 +47,8 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/vallme2003/mcptape.git"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

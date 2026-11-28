@@ -9,7 +9,7 @@
 - `diff --all`, `--ignore`, `--ignore-tool`, `--markdown`.
 - `inspect` command.
 - GitHub Action (`action.yml`).
-- Library API (`import ... from "mcptape"`).
+- Library API (`import ... from "@mcptape/cli"`).
 - Cassette format 0.2 (adds `transport`, `server.url`, `redaction`).
 
 ## 0.1.0
