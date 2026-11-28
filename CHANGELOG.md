@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+- README: npm, CI and license badges; comparison with MCPSpec, MCP Inspector and mcp-testkit.
+- No code changes.
+
 ## 0.2.0
 - Redaction at record time, on by default: built-in secret patterns, `--redact`, `--redact-env`, `--redact-key`, `--no-redact`, and a `redact` command for existing cassettes.
 - Streamable HTTP transport for `record` (reverse proxy) and `replay` (server), including SSE and batches.
