@@ -91,7 +91,7 @@ mcptape diff golden.json latest.json [--all] [--ignore <path>]... [--ignore-tool
 
 Calls in the two runs are aligned, so one extra call is reported as one added call rather than a cascade of changes. The exit code is 1 when the runs differ.
 
-- `--ignore content.*.text` drops a dotted path from arguments and results before comparing. `*` matches any key or array index.
+- `--ignore 'content.*.text'` drops a dotted path from arguments and results before comparing. `*` matches any key or array index. Quote the path, or your shell (zsh especially) may treat `*` as a filename pattern.
 - `--ignore-tool now` leaves out a tool whose output is expected to vary.
 - `--all` compares every request (resources, prompts, lists), not only `tools/call`.
 
