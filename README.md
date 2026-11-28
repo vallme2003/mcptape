@@ -158,6 +158,10 @@ const reply = session.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", para
 
 Cassettes are plain JSON: a lossless, ordered log of every message. See [spec/cassette.md](spec/cassette.md).
 
+## Example
+
+[examples/server-everything](examples/server-everything) records, replays and diffs a session with the official MCP reference server, including sampling, elicitation and redaction. CI runs it on every change.
+
 ## How mcptape compares
 
 mcptape tests **agents**: what a real client does against MCP servers. Related tools mostly test the **servers**.

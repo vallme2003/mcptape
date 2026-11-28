@@ -39,6 +39,31 @@ test("changed outcomes are reported with both sides", () => {
   assert.match(formatChanges(changes), /~ add\(\{"a":1\}\)\n {4}before: .*"1".*\n {4}after: {2}.*"2"/);
 });
 
+test("a call whose arguments changed is one change, not a removal plus an addition", () => {
+  const a = tape(tool("x", {}, "0"), tool("sum", { a: 2, b: 40 }, "42"), tool("z", {}, "9"));
+  const b = tape(tool("x", {}, "0"), tool("sum", { a: 2, b: 41 }, "43"), tool("z", {}, "9"));
+  const changes = diffCassettes(a, b);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].kind, "changed");
+  assert.ok(changes[0].kind === "changed" && changes[0].argsChanged);
+  assert.match(
+    formatChanges(changes),
+    /~ sum arguments changed\n {4}before: \{"a":2,"b":40\}\n {4}after: {2}\{"a":2,"b":41\}\n {4}result before: .*"42".*\n {4}result after: {2}.*"43"/,
+  );
+});
+
+test("argument pairing is order-independent and only pairs the same tool", () => {
+  // Additions can come before removals in a block; each call must appear exactly once.
+  const a = tape(tool("keep", {}, "k"), tool("p", { v: 1 }, "1"), tool("q", {}, "q"));
+  const b = tape(tool("keep", {}, "k"), tool("r", {}, "r"), tool("p", { v: 2 }, "1"));
+  const changes = diffCassettes(a, b);
+  const kinds = changes.map((c) => (c.kind === "changed" ? `~${c.before.name}` : `${c.kind === "added" ? "+" : "-"}${c.call.name}`));
+  assert.deepEqual(kinds.sort(), ["+r", "-q", "~p"]);
+  const p = changes.find((c) => c.kind === "changed")!;
+  assert.ok(p.kind === "changed" && p.argsChanged);
+  assert.doesNotMatch(formatChanges([p]), /result before/, "same result, so only the arguments are shown");
+});
+
 test("--ignore paths and --ignore-tool remove expected noise", () => {
   const a = tape(tool("now", {}, "100"), tool("get", { id: 1 }, { at: 1, v: "x" }));
   const b = tape(tool("now", {}, "200"), tool("get", { id: 1 }, { at: 2, v: "x" }));

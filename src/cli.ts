@@ -11,7 +11,7 @@ import { customRule, defaultConfig, Redactor, type RedactionConfig } from "./red
 import { replay } from "./replay.ts";
 import { formatReport, type ReplayReport } from "./session.ts";
 
-const VERSION = "0.2.1";
+const VERSION = "0.2.2";
 
 const USAGE = `mcptape ${VERSION}: record and replay MCP sessions
 

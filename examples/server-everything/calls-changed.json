@@ -1,0 +1,7 @@
+[
+  ["echo", { "message": "hello from mcptape, token ghp_FAKEfakeFAKEfake0123456789abcdefgh" }],
+  ["get-sum", { "a": 2, "b": 41 }],
+  ["get-structured-content", { "location": "Chicago" }],
+  ["get-tiny-image", {}],
+  ["trigger-sampling-request", { "prompt": "Say hi", "maxTokens": 10 }]
+]

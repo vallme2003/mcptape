@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+- `diff`: a call whose arguments changed is reported as one change (`~ get-sum arguments changed`, with before and after), not as a removal plus an addition. The result is shown too if it changed. `--json` marks these with `"argsChanged": true`.
+- New example, `examples/server-everything`: record, replay and diff against the official MCP reference server. It runs in CI on macOS, Linux and Windows.
+- README: quote `--ignore` paths so the shell doesn't expand `*`.
+
 ## 0.2.1
 - README: npm, CI and license badges; comparison with MCPSpec, MCP Inspector and mcp-testkit.
 - No code changes.

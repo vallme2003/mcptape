@@ -12,7 +12,7 @@ export interface Call {
 export type Change =
   | { kind: "added"; call: Call }
   | { kind: "removed"; call: Call }
-  | { kind: "changed"; before: Call; after: Call };
+  | { kind: "changed"; before: Call; after: Call; argsChanged: boolean };
 
 export interface DiffOptions {
   /** Compare every request, not only tools/call. */
@@ -69,7 +69,7 @@ export function diffCassettes(before: Cassette, after: Cassette, opts: DiffOptio
   while (i < a.length && j < b.length) {
     if (ka[i] === kb[j]) {
       if (canonical(a[i].outcome) !== canonical(b[j].outcome)) {
-        changes.push({ kind: "changed", before: a[i], after: b[j] });
+        changes.push({ kind: "changed", before: a[i], after: b[j], argsChanged: false });
       }
       i++;
       j++;
@@ -81,7 +81,51 @@ export function diffCassettes(before: Cassette, after: Cassette, opts: DiffOptio
   }
   while (i < a.length) changes.push({ kind: "removed", call: a[i++] });
   while (j < b.length) changes.push({ kind: "added", call: b[j++] });
-  return changes;
+  return pairRenamedArgs(changes);
+}
+
+/**
+ * Within each run of consecutive removals and additions, a removed and an
+ * added call to the same method and name are one call whose arguments
+ * changed, which reads better than "- get-sum(a:1)" followed by "+ get-sum(a:2)".
+ */
+function pairRenamedArgs(changes: Change[]): Change[] {
+  const out: Change[] = [];
+  let k = 0;
+  while (k < changes.length) {
+    if (changes[k].kind === "changed") {
+      out.push(changes[k++]);
+      continue;
+    }
+    const block: Change[] = [];
+    while (k < changes.length && changes[k].kind !== "changed") block.push(changes[k++]);
+    const partnerOf = new Map<number, number>();
+    const taken = new Set<number>();
+    block.forEach((ch, idx) => {
+      if (ch.kind !== "removed") return;
+      const p = block.findIndex((o, oi) => !taken.has(oi) && o.kind === "added" && sameTarget(o.call, ch.call));
+      if (p !== -1) {
+        taken.add(p);
+        partnerOf.set(idx, p);
+      }
+    });
+    const result: Change[] = [];
+    block.forEach((ch, idx) => {
+      if (taken.has(idx)) return;
+      const p = partnerOf.get(idx);
+      if (p !== undefined && ch.kind === "removed") {
+        result.push({ kind: "changed", before: ch.call, after: (block[p] as { call: Call }).call, argsChanged: true });
+      } else {
+        result.push(ch);
+      }
+    });
+    out.push(...result);
+  }
+  return out;
+}
+
+function sameTarget(a: Call, b: Call): boolean {
+  return a.method === b.method && a.name === b.name && a.name !== undefined;
 }
 
 function callKey(c: Call): string {
@@ -110,6 +154,10 @@ function stripPath(value: unknown, path: string[]): unknown {
   return out;
 }
 
+function label(c: Call): string {
+  return c.method === "tools/call" ? c.name! : `${c.method} ${c.name}`;
+}
+
 export function signature(c: Call): string {
   if (c.method === "tools/call") return `${c.name}(${canonical(c.args)})`;
   if (c.name) return `${c.method} ${c.name}${c.method === "prompts/get" ? `(${canonical(c.args)})` : ""}`;
@@ -124,8 +172,15 @@ export function formatChanges(changes: Change[]): string {
         return `+ ${signature(ch.call)}`;
       case "removed":
         return `- ${signature(ch.call)}`;
-      case "changed":
-        return `~ ${signature(ch.before)}\n    before: ${canonical(ch.before.outcome)}\n    after:  ${canonical(ch.after.outcome)}`;
+      case "changed": {
+        const head = ch.argsChanged
+          ? `~ ${label(ch.before)} arguments changed\n    before: ${canonical(ch.before.args)}\n    after:  ${canonical(ch.after.args)}`
+          : `~ ${signature(ch.before)}`;
+        const outcome = canonical(ch.before.outcome) === canonical(ch.after.outcome)
+          ? ""
+          : `\n    ${ch.argsChanged ? "result " : ""}before: ${canonical(ch.before.outcome)}\n    ${ch.argsChanged ? "result " : ""}after:  ${canonical(ch.after.outcome)}`;
+        return head + outcome;
+      }
     }
   });
   return lines.join("\n") + `\n\n${changes.length} difference(s).\n`;
@@ -140,7 +195,9 @@ export function formatMarkdown(changes: Change[], beforeName: string, afterName:
   const rows = changes.map((ch) => {
     const call = ch.kind === "changed" ? ch.before : ch.call;
     const detail =
-      ch.kind === "changed"
+      ch.kind === "changed" && ch.argsChanged
+        ? `arguments changed<br>before: \`${cell(canonical(ch.before.args))}\`<br>after: \`${cell(canonical(ch.after.args))}\``
+        : ch.kind === "changed"
         ? `<details><summary>outcome changed</summary>\n\n**before**\n\`\`\`json\n${pretty(ch.before.outcome)}\n\`\`\`\n**after**\n\`\`\`json\n${pretty(ch.after.outcome)}\n\`\`\`\n</details>`
         : ch.kind === "added"
           ? "new call"
