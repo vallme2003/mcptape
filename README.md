@@ -1,5 +1,9 @@
 # mcptape
 
+[![npm](https://img.shields.io/npm/v/@mcptape/cli)](https://www.npmjs.com/package/@mcptape/cli)
+[![ci](https://github.com/vallme2003/mcptape/actions/workflows/ci.yml/badge.svg)](https://github.com/vallme2003/mcptape/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 Record and replay [Model Context Protocol](https://modelcontextprotocol.io) sessions, so agent tests run against fixed tool behavior: no live APIs, no side effects, the same results every time.
 
 ```
