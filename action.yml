@@ -1,0 +1,63 @@
+name: mcptape diff
+description: Compare MCP session recordings and report changed tool behaviour in the job summary.
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  before:
+    description: Path to the golden (expected) cassette.
+    required: true
+  after:
+    description: Path to the cassette recorded in this run.
+    required: true
+  ignore:
+    description: Newline-separated dotted paths to ignore (e.g. `content.*.text.timestamp`).
+    required: false
+    default: ""
+  ignore-tools:
+    description: Newline-separated tool names to leave out.
+    required: false
+    default: ""
+  all:
+    description: Compare every request, not only tools/call.
+    required: false
+    default: "false"
+  fail-on-diff:
+    description: Fail the step when the recordings differ.
+    required: false
+    default: "true"
+
+outputs:
+  changed:
+    description: "\"true\" when the recordings differ."
+    value: ${{ steps.diff.outputs.changed }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+    - id: diff
+      shell: bash
+      env:
+        BEFORE: ${{ inputs.before }}
+        AFTER: ${{ inputs.after }}
+        IGNORE: ${{ inputs.ignore }}
+        IGNORE_TOOLS: ${{ inputs.ignore-tools }}
+        ALL: ${{ inputs.all }}
+        FAIL: ${{ inputs.fail-on-diff }}
+      run: |
+        args=(diff "$BEFORE" "$AFTER" --markdown)
+        while IFS= read -r p; do [ -n "$p" ] && args+=(--ignore "$p"); done <<< "$IGNORE"
+        while IFS= read -r t; do [ -n "$t" ] && args+=(--ignore-tool "$t"); done <<< "$IGNORE_TOOLS"
+        [ "$ALL" = "true" ] && args+=(--all)
+        set +e
+        node --no-warnings "$GITHUB_ACTION_PATH/src/cli.ts" "${args[@]}" > mcptape-diff.md
+        code=$?
+        set -e
+        cat mcptape-diff.md >> "$GITHUB_STEP_SUMMARY"
+        if [ $code -eq 1 ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "changed=false" >> "$GITHUB_OUTPUT"; fi
+        if [ $code -ge 2 ]; then exit $code; fi
+        if [ $code -eq 1 ] && [ "$FAIL" = "true" ]; then echo "::error::MCP tool behaviour changed; see the job summary."; exit 1; fi

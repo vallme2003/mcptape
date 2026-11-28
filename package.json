@@ -1,6 +1,6 @@
 {
   "name": "mcptape",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Record and replay MCP stdio sessions for deterministic agent tests",
   "directories": {
     "test": "test"
@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "node --test test/*.test.ts",
+    "test": "node --no-warnings --test test/*.test.ts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
@@ -30,9 +30,22 @@
   },
   "files": [
     "dist",
-    "spec"
+    "spec",
+    "action.yml",
+    "src"
   ],
   "engines": {
     "node": ">=22.18"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vallme2003/mcptape.git"
   }
 }

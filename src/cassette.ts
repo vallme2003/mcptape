@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
+import type { RedactionConfig } from "./redact.ts";
 
-export const FORMAT_VERSION = "0.1";
+export const FORMAT_VERSION = "0.2";
 
 export type Direction = "c2s" | "s2c";
 
@@ -25,66 +26,107 @@ export interface TapeEvent {
 export interface Cassette {
   mcptape: string;
   recordedAt: string;
-  server: { command: string[] };
+  transport?: "stdio" | "http";
+  server: { command?: string[]; url?: string };
+  redaction?: RedactionConfig;
   events: TapeEvent[];
 }
 
 export interface Interaction {
+  id: JsonRpcId;
   method: string;
   params: unknown;
   response: Pick<JsonRpcMessage, "result" | "error">;
   latencyMs: number;
+  /** Server-to-client messages sent while this request was outstanding (progress, sampling, logging). */
+  during: JsonRpcMessage[];
+  /** Server-to-client messages sent after the response and before the next client request. */
+  after: JsonRpcMessage[];
 }
 
 export async function readCassette(path: string): Promise<Cassette> {
-  const parsed = JSON.parse(await readFile(path, "utf8")) as Cassette;
+  let parsed: Cassette;
+  try {
+    parsed = JSON.parse(await readFile(path, "utf8")) as Cassette;
+  } catch (err) {
+    throw new Error(`cannot read cassette ${path}: ${(err as Error).message}`);
+  }
   if (typeof parsed?.mcptape !== "string" || !Array.isArray(parsed.events)) {
     throw new Error(`${path} is not an mcptape cassette`);
   }
-  const major = parsed.mcptape.split(".")[0];
-  if (major !== FORMAT_VERSION.split(".")[0]) {
+  if (major(parsed.mcptape) !== major(FORMAT_VERSION)) {
     throw new Error(
-      `${path} uses cassette format ${parsed.mcptape}; this mcptape reads ${FORMAT_VERSION}`,
+      `${path} uses cassette format ${parsed.mcptape}; this mcptape reads ${major(FORMAT_VERSION)}.x`,
     );
   }
   return parsed;
+}
+
+function major(v: string): string {
+  return v.split(".")[0];
 }
 
 export async function writeCassette(path: string, cassette: Cassette): Promise<void> {
   await writeFile(path, JSON.stringify(cassette, null, 2) + "\n");
 }
 
+const isRequest = (m: JsonRpcMessage) => !!m.method && m.id !== undefined && m.id !== null;
+const isResponse = (m: JsonRpcMessage) => !m.method && m.id !== undefined;
+
 /**
- * Pair each client request with the server response that carries its id.
- * Requests with no response (the session ended first) are dropped.
+ * Pair each client request with the server response carrying its id, and
+ * attach the other server messages to the request they belong to: the most
+ * recently started request still outstanding, or failing that the last
+ * completed one. Requests the session ended before answering are dropped.
  */
 export function interactions(cassette: Cassette): Interaction[] {
-  const pending = new Map<string, TapeEvent>();
-  const out: Interaction[] = [];
+  type Open = Interaction & { t: number; done: boolean };
+  const pending = new Map<string, Open>();
+  const order: Open[] = [];
+  let lastDone: Interaction | undefined;
+
   for (const ev of cassette.events) {
     const { msg } = ev;
-    if (msg.id === undefined || msg.id === null) continue;
-    const key = JSON.stringify(msg.id);
-    if (ev.dir === "c2s" && msg.method) {
-      pending.set(key, ev);
-    } else if (ev.dir === "s2c" && !msg.method) {
-      const req = pending.get(key);
-      if (!req) continue;
-      pending.delete(key);
-      out.push({
-        method: req.msg.method!,
-        params: req.msg.params,
-        response: "error" in msg ? { error: msg.error } : { result: msg.result },
-        latencyMs: ev.t - req.t,
-      });
+    if (ev.dir === "c2s") {
+      if (!isRequest(msg)) continue;
+      const it: Open = {
+        id: msg.id!,
+        method: msg.method!,
+        params: msg.params,
+        response: {},
+        latencyMs: 0,
+        during: [],
+        after: [],
+        t: ev.t,
+        done: false,
+      };
+      pending.set(JSON.stringify(msg.id), it);
+      order.push(it);
+      continue;
     }
+    if (isResponse(msg)) {
+      const it = pending.get(JSON.stringify(msg.id));
+      if (!it) continue;
+      pending.delete(JSON.stringify(msg.id));
+      it.response = "error" in msg ? { error: msg.error } : { result: msg.result };
+      it.latencyMs = ev.t - it.t;
+      it.done = true;
+      lastDone = it;
+      continue;
+    }
+    const open = [...pending.values()].at(-1);
+    if (open) open.during.push(msg);
+    else lastDone?.after.push(msg);
   }
-  return out;
+
+  return order
+    .filter((it) => it.done)
+    .map(({ t: _t, done: _d, ...it }) => it);
 }
 
 /** Stable JSON: object keys sorted, `_meta` dropped (it carries per-run tokens). */
 export function canonical(value: unknown): string {
-  return JSON.stringify(normalize(value));
+  return JSON.stringify(normalize(value)) ?? "null";
 }
 
 function normalize(value: unknown): unknown {

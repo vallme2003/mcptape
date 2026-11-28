@@ -3,18 +3,18 @@
 Record and replay [Model Context Protocol](https://modelcontextprotocol.io) sessions, so agent tests run against fixed tool behavior: no live APIs, no side effects, the same results every time.
 
 ```
-agent ──stdio──▶ mcptape record ──stdio──▶ real MCP server
-                       │
-                       ▼
-                 session.json   (the cassette)
-                       │
-agent ──stdio──▶ mcptape replay          (no server needed)
+agent ──▶ mcptape record ──▶ real MCP server        stdio or Streamable HTTP
+               │
+               ▼
+         session.json   (the cassette: secrets redacted)
+               │
+agent ──▶ mcptape replay                            no server needed
 ```
 
-Then compare two runs to find out what changed after you changed a model, prompt or tool:
+When you change a model, prompt or tool, `diff` tells you which tool calls changed:
 
 ```console
-$ mcptape diff before.json after.json
+$ mcptape diff golden.json latest.json
 ~ add({"a":2,"b":2})
     before: {"content":[{"text":"4","type":"text"}]}
     after:  {"content":[{"text":"5","type":"text"}]}
@@ -22,55 +22,141 @@ $ mcptape diff before.json after.json
 1 difference(s).
 ```
 
+- **Works with any MCP client.** mcptape is a drop-in replacement for the server command or URL.
+- **Redacts secrets by default**, before anything is written to disk.
+- **Replays everything the server sent:** results, errors, progress notifications, and server-initiated requests such as sampling and elicitation.
+- **No runtime dependencies.** Node 22.18+.
+
 ## Install
 
 ```sh
-npm install -g mcptape     # Node 22.18+
+npm install -g mcptape
 ```
 
-## Use
+## Quick start: one config for local dev and CI
 
-mcptape wraps the command your MCP client already uses to start a server. In any client config that looks like:
+`mcptape auto` records a cassette the first time and replays it from then on. Put it where your client config starts the server:
 
 ```json
-{ "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "mcptape",
+      "args": ["auto", "tapes/fs.json", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+    }
+  }
+}
 ```
 
-**Record** a session:
+To re-record, set `MCPTAPE_MODE=record`. To make sure CI never reaches a real server, set `MCPTAPE_MODE=replay`.
 
-```json
-{ "command": "mcptape", "args": ["record", "fs.json", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
-```
+## Commands
 
-**Replay** it (the real server isn't started):
-
-```json
-{ "command": "mcptape", "args": ["replay", "fs.json"] }
-```
-
-**Diff** two recordings. The exit code is 1 when they differ, so you can use it as a CI gate:
+### `record`
 
 ```sh
-mcptape diff golden.json latest.json          # human-readable
-mcptape diff golden.json latest.json --json   # machine-readable
+mcptape record tape.json -- <server command...>                      # stdio
+mcptape record tape.json --http --upstream https://host/mcp --port 7333   # Streamable HTTP
 ```
 
-## How replay matches requests
+Proxies the client to the real server and passes every message through unchanged. Over HTTP, point the client at the printed URL and press Ctrl-C to save. Request headers are forwarded to the server but never recorded.
 
-- `tools/call`, `resources/read`, `prompts/get` and other requests match on **method + params**, ignoring object key order and `_meta`.
-- `initialize`, `ping` and the `*/list` methods match on **method only**, so a different client name or version still connects.
+### `replay`
+
+```sh
+mcptape replay tape.json [--strict] [--realtime]
+mcptape replay tape.json --http --port 7333
+```
+
+| Request | Matched on |
+|---|---|
+| `tools/call`, `resources/read`, `prompts/get`, … | method + params, ignoring key order and `_meta` |
+| `initialize`, `ping`, `*/list` | method only, so a different client name or version still connects |
+
 - Identical requests are answered in the order they were recorded. After the recordings run out, the last one repeats.
-- A request with no recording gets JSON-RPC error `-32001` describing the method and params, so a test fails loudly and doesn't hang.
+- A request with no recording gets JSON-RPC error `-32001` describing it, so a test fails loudly and doesn't hang.
+- Server notifications and requests recorded during a call are replayed before its response. Replayed server requests (sampling, elicitation) wait for the client's answer.
+- `--strict` exits 3 if any request had no recording or any recorded call was never made. Use it to catch an agent that silently skipped a step.
+- `--realtime` waits each response's recorded latency, for testing timeouts and spinners.
 
-The cassette format is specified in [spec/cassette.md](spec/cassette.md).
+### `diff`
 
-## ⚠️ Cassettes can contain secrets
+```sh
+mcptape diff golden.json latest.json [--all] [--ignore <path>]... [--ignore-tool <name>]... [--json | --markdown]
+```
 
-A cassette holds every message verbatim: tool arguments, file contents, API responses, and any tokens they carry. Review a cassette before committing it. Built-in redaction is on the [roadmap](ROADMAP.md).
+Calls in the two runs are aligned, so one extra call is reported as one added call rather than a cascade of changes. The exit code is 1 when the runs differ.
 
-## Status
+- `--ignore content.*.text` drops a dotted path from arguments and results before comparing. `*` matches any key or array index.
+- `--ignore-tool now` leaves out a tool whose output is expected to vary.
+- `--all` compares every request (resources, prompts, lists), not only `tools/call`.
 
-v0.1: stdio transport, client→server requests. See [ROADMAP.md](ROADMAP.md) for Streamable HTTP, server-initiated requests (sampling, elicitation) and redaction.
+### `inspect`
+
+```console
+$ mcptape inspect tape.json
+fixture 1.0.0  (protocol 2025-06-18, stdio)
+recorded 2026-11-27T21:30:00.000Z, 9 messages over 0.4 s
+server: node server.mjs
+redaction: on
+
+method      calls  errors  p50 ms  max ms
+──────────  ─────  ──────  ──────  ──────
+initialize      1       0      32      32
+tools/call      2       0       1       2
+```
+
+### `redact`
+
+```sh
+mcptape redact old-tape.json [-o clean.json] [--redact <regex>]...
+```
+
+Applies redaction to a cassette recorded without it, or adds rules to one recorded with it.
+
+## Redaction
+
+Redaction runs at record time, so secrets never reach the disk. It is on by default:
+
+- **Patterns** for Anthropic, OpenAI, GitHub, AWS, Slack, Google and Stripe keys, JWTs, bearer tokens and PEM private keys.
+- **Keys:** string values under `authorization`, `password`, `secret`, `api_key`, `access_token`, `cookie` and similar keys.
+- **Yours:** `--redact <regex>`, `--redact-env NAME` (the value of an environment variable) and `--redact-key <key>`.
+
+Each secret becomes a labelled placeholder such as `[REDACTED:github-token]`. The cassette stores the rules but never the secret values. Replay applies the same rules to incoming requests, so a request that carries a real token still matches its recording. Use `--no-redact` to turn redaction off.
+
+Redaction is a safety net, not a guarantee. Review cassettes before committing them.
+
+## In CI
+
+```yaml
+- run: MCPTAPE_MODE=record npm run agent-eval      # writes tapes/latest.json
+- uses: vallme2003/mcptape@main
+  with:
+    before: tapes/golden.json
+    after: tapes/latest.json
+    ignore-tools: now
+```
+
+The action writes a table of changed calls to the job summary and fails the step when tool behavior changed.
+
+## As a library
+
+```ts
+import { readCassette, replay, diffCassettes, ReplaySession } from "mcptape";
+
+const session = new ReplaySession(await readCassette("tape.json"));
+const reply = session.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add", arguments: { a: 1, b: 2 } } });
+```
+
+`ReplaySession` doesn't depend on a transport, so you can plug it into an in-memory transport in your SDK's tests.
+
+## Format
+
+Cassettes are plain JSON: a lossless, ordered log of every message. See [spec/cassette.md](spec/cassette.md).
+
+## Status and roadmap
+
+v0.2 covers stdio, Streamable HTTP, redaction, server-initiated requests and CI. See [ROADMAP.md](ROADMAP.md).
 
 ## License
 

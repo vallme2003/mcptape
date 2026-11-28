@@ -1,63 +1,264 @@
 #!/usr/bin/env node
-import { readCassette } from "./cassette.ts";
-import { diffCassettes, formatChanges } from "./diff.ts";
+import { existsSync } from "node:fs";
+import { basename } from "node:path";
+import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { readCassette, writeCassette } from "./cassette.ts";
+import { diffCassettes, formatChanges, formatMarkdown } from "./diff.ts";
+import { recordHttp, replayHttp } from "./http.ts";
+import { formatSummary, summarize } from "./inspect.ts";
 import { record } from "./record.ts";
+import { customRule, defaultConfig, Redactor, type RedactionConfig } from "./redact.ts";
 import { replay } from "./replay.ts";
+import { formatReport, type ReplayReport } from "./session.ts";
 
-const USAGE = `mcptape: record and replay MCP stdio sessions
+const VERSION = "0.2.0";
+
+const USAGE = `mcptape ${VERSION}: record and replay MCP sessions
 
 Usage:
-  mcptape record <cassette.json> -- <server command...>
-      Run the server, proxy the client's stdio to it, and save every message.
+  mcptape record <cassette> [redaction] -- <server command...>
+  mcptape record <cassette> [redaction] --http --upstream <url> [--port N]
+      Proxy a client to a real server and save every message.
 
-  mcptape replay <cassette.json>
+  mcptape replay <cassette> [--strict] [--realtime] [--http [--port N]]
       Act as the server, answering requests from the recording.
 
-  mcptape diff <before.json> <after.json> [--json]
-      Compare the tool calls in two recordings. Exits 1 when they differ.
+  mcptape auto <cassette> [redaction] -- <server command...>
+      Replay if the cassette exists, record it if not.
+      MCPTAPE_MODE=record|replay|auto overrides the choice.
+
+  mcptape diff <before> <after> [--all] [--ignore <path>]... [--ignore-tool <name>]...
+               [--json | --markdown]
+      Compare the calls in two recordings. Exits 1 when they differ.
+
+  mcptape inspect <cassette> [--json]
+      Summarize a recording: methods, tools, errors, latency.
+
+  mcptape redact <cassette> [-o <out>] [redaction]
+      Apply redaction to an existing cassette (in place unless -o).
+
+Redaction (record, auto, redact). Built-in secret patterns are on by default:
+  --redact <regex>       also redact text matching this pattern (repeatable)
+  --redact-env <NAME>    also redact the value of this environment variable (repeatable)
+  --redact-key <key>     also redact string values under this object key (repeatable)
+  --no-redact            turn all redaction off
+
+Replay:
+  --strict               exit 3 if any request had no recording or any recording went unused
+  --realtime             wait each response's recorded latency
 `;
 
-async function main(argv: string[]): Promise<number> {
-  const [cmd, ...rest] = argv;
-  switch (cmd) {
-    case "record": {
-      const sep = rest.indexOf("--");
-      const cassettePath = rest[0];
-      if (!cassettePath || sep !== 1 || rest.length < 3) return usage();
-      return record({ cassettePath, command: rest.slice(sep + 1) });
-    }
-    case "replay": {
-      if (rest.length !== 1) return usage();
-      await replay(await readCassette(rest[0]));
-      return 0;
-    }
-    case "diff": {
-      const json = rest.includes("--json");
-      const files = rest.filter((a) => a !== "--json");
-      if (files.length !== 2) return usage();
-      const [before, after] = await Promise.all(files.map(readCassette));
-      const changes = diffCassettes(before, after);
-      process.stdout.write(json ? JSON.stringify(changes, null, 2) + "\n" : formatChanges(changes));
-      return changes.length ? 1 : 0;
-    }
-    case "-h":
-    case "--help":
-      process.stdout.write(USAGE);
-      return 0;
-    default:
-      return usage();
+class UsageError extends Error {}
+
+const redactionOptions = {
+  redact: { type: "string", multiple: true },
+  "redact-env": { type: "string", multiple: true },
+  "redact-key": { type: "string", multiple: true },
+  "no-redact": { type: "boolean" },
+} as const;
+
+const httpOptions = {
+  http: { type: "boolean" },
+  upstream: { type: "string" },
+  port: { type: "string" },
+  host: { type: "string" },
+  path: { type: "string" },
+} as const;
+
+const replayOptions = {
+  strict: { type: "boolean" },
+  realtime: { type: "boolean" },
+} as const;
+
+function parse(
+  args: string[],
+  options: ParseArgsOptionsConfig,
+): { values: Record<string, unknown>; positionals: string[]; command: string[] } {
+  try {
+    const sep = args.indexOf("--");
+    const own = sep === -1 ? args : args.slice(0, sep);
+    const command = sep === -1 ? [] : args.slice(sep + 1);
+    const { values, positionals } = parseArgs({ args: own, options, allowPositionals: true, strict: true });
+    return { values, positionals, command };
+  } catch (err) {
+    throw new UsageError((err as Error).message);
   }
 }
 
-function usage(): number {
-  process.stderr.write(USAGE);
-  return 2;
+function redactionFrom(v: Record<string, unknown>): RedactionConfig | undefined {
+  if (v["no-redact"]) return undefined;
+  const cfg = defaultConfig();
+  ((v.redact as string[]) ?? []).forEach((p, i) => cfg.rules.push(customRule(p, i)));
+  cfg.env.push(...((v["redact-env"] as string[]) ?? []));
+  cfg.keys.push(...((v["redact-key"] as string[]) ?? []));
+  return cfg;
+}
+
+function port(v: unknown): number {
+  if (v === undefined) return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 65535) throw new UsageError(`--port must be 0-65535, got ${v}`);
+  return n;
+}
+
+function one(positionals: string[], what: string): string {
+  if (positionals.length !== 1) throw new UsageError(`expected exactly one ${what}`);
+  return positionals[0];
+}
+
+/** Resolves when the process is asked to stop. */
+function untilSignal(): Promise<void> {
+  return new Promise((resolve) => {
+    process.once("SIGINT", resolve);
+    process.once("SIGTERM", resolve);
+  });
+}
+
+function finishReplay(report: ReplayReport, strict: boolean): number {
+  const dirty = report.unmatched.length > 0 || report.unused.length > 0;
+  if (strict || report.unmatched.length) process.stderr.write(formatReport(report));
+  return strict && dirty ? 3 : 0;
+}
+
+async function cmdRecord(args: string[]): Promise<number> {
+  const { values: v, positionals, command } = parse(args, { ...redactionOptions, ...httpOptions });
+  const cassettePath = one(positionals, "cassette path");
+  const redaction = redactionFrom(v);
+  if (v.http) {
+    if (!v.upstream) throw new UsageError("--http needs --upstream <url>");
+    const h = await recordHttp({ cassettePath, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction });
+    process.stderr.write(`mcptape: recording ${v.upstream} — point your client at ${h.url} (Ctrl-C to save)\n`);
+    await untilSignal();
+    await h.close();
+    process.stderr.write(`mcptape: saved ${cassettePath}\n`);
+    return 0;
+  }
+  if (command.length === 0) throw new UsageError("record needs a server command after --, or --http --upstream <url>");
+  return record({ cassettePath, command, redaction });
+}
+
+async function cmdReplay(args: string[]): Promise<number> {
+  const { values: v, positionals } = parse(args, { ...replayOptions, ...httpOptions });
+  const cassette = await readCassette(one(positionals, "cassette path"));
+  const opts = { realtime: !!v.realtime };
+  if (v.http) {
+    const h = await replayHttp(cassette, { ...opts, port: port(v.port), host: v.host as string, path: v.path as string });
+    process.stderr.write(`mcptape: replaying on ${h.url} (Ctrl-C to stop)\n`);
+    await untilSignal();
+    await h.close();
+    return finishReplay(h.report(), !!v.strict);
+  }
+  return finishReplay(await replay(cassette, opts), !!v.strict);
+}
+
+async function cmdAuto(args: string[]): Promise<number> {
+  const { values: v, positionals, command } = parse(args, { ...redactionOptions, ...replayOptions });
+  const cassettePath = one(positionals, "cassette path");
+  const mode = process.env.MCPTAPE_MODE ?? "auto";
+  if (!["auto", "record", "replay"].includes(mode)) throw new UsageError(`MCPTAPE_MODE must be auto, record or replay, got ${mode}`);
+  const replaying = mode === "replay" || (mode === "auto" && existsSync(cassettePath));
+  if (replaying) {
+    return finishReplay(await replay(await readCassette(cassettePath), { realtime: !!v.realtime }), !!v.strict);
+  }
+  if (command.length === 0) throw new UsageError(`no cassette at ${cassettePath} and no server command after -- to record one`);
+  process.stderr.write(`mcptape: recording ${cassettePath}\n`);
+  return record({ cassettePath, command, redaction: redactionFrom(v) });
+}
+
+async function cmdDiff(args: string[]): Promise<number> {
+  const { values: v, positionals } = parse(args, {
+    json: { type: "boolean" },
+    markdown: { type: "boolean" },
+    all: { type: "boolean" },
+    ignore: { type: "string", multiple: true },
+    "ignore-tool": { type: "string", multiple: true },
+  });
+  if (positionals.length !== 2) throw new UsageError("diff needs two cassette paths");
+  const [before, after] = await Promise.all(positionals.map(readCassette));
+  const changes = diffCassettes(before, after, {
+    all: !!v.all,
+    ignorePaths: v.ignore as string[],
+    ignoreTools: v["ignore-tool"] as string[],
+  });
+  process.stdout.write(
+    v.json
+      ? JSON.stringify(changes, null, 2) + "\n"
+      : v.markdown
+        ? formatMarkdown(changes, basename(positionals[0]), basename(positionals[1]))
+        : formatChanges(changes),
+  );
+  return changes.length ? 1 : 0;
+}
+
+async function cmdInspect(args: string[]): Promise<number> {
+  const { values: v, positionals } = parse(args, { json: { type: "boolean" } });
+  const s = summarize(await readCassette(one(positionals, "cassette path")));
+  process.stdout.write(v.json ? JSON.stringify(s, null, 2) + "\n" : formatSummary(s));
+  return 0;
+}
+
+async function cmdRedact(args: string[]): Promise<number> {
+  const { values: v, positionals } = parse(args, { ...redactionOptions, out: { type: "string", short: "o" } });
+  const path = one(positionals, "cassette path");
+  const cfg = redactionFrom(v);
+  if (!cfg) throw new UsageError("--no-redact makes redact a no-op");
+  const cassette = await readCassette(path);
+  const merged: RedactionConfig = cassette.redaction
+    ? {
+        rules: dedupeBy([...cassette.redaction.rules, ...cfg.rules], (r) => r.pattern),
+        env: [...new Set([...cassette.redaction.env, ...cfg.env])],
+        keys: [...new Set([...cassette.redaction.keys, ...cfg.keys])],
+      }
+    : cfg;
+  const r = new Redactor(merged);
+  const before = JSON.stringify(cassette.events);
+  cassette.events = cassette.events.map((e) => ({ ...e, msg: r.value(e.msg) }));
+  cassette.server = r.value(cassette.server);
+  cassette.redaction = merged;
+  const out = (v.out as string) ?? path;
+  await writeCassette(out, cassette);
+  const changed = before !== JSON.stringify(cassette.events);
+  process.stderr.write(`mcptape: ${changed ? "redacted" : "nothing to redact in"} ${path}${out !== path ? ` → ${out}` : ""}\n`);
+  return 0;
+}
+
+function dedupeBy<T>(xs: T[], key: (x: T) => string): T[] {
+  const seen = new Set<string>();
+  return xs.filter((x) => (seen.has(key(x)) ? false : (seen.add(key(x)), true)));
+}
+
+const COMMANDS: Record<string, (args: string[]) => Promise<number>> = {
+  record: cmdRecord,
+  replay: cmdReplay,
+  auto: cmdAuto,
+  diff: cmdDiff,
+  inspect: cmdInspect,
+  redact: cmdRedact,
+};
+
+async function main(argv: string[]): Promise<number> {
+  const [cmd, ...rest] = argv;
+  if (cmd === "-h" || cmd === "--help" || cmd === "help") {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+  if (cmd === "-v" || cmd === "--version") {
+    process.stdout.write(VERSION + "\n");
+    return 0;
+  }
+  const run = cmd ? COMMANDS[cmd] : undefined;
+  if (!run) throw new UsageError(cmd ? `unknown command ${cmd}` : "no command given");
+  return run(rest);
 }
 
 main(process.argv.slice(2)).then(
   (code) => process.exit(code),
   (err: Error) => {
-    process.stderr.write(`mcptape: ${err.message}\n`);
+    if (err instanceof UsageError) {
+      process.stderr.write(`mcptape: ${err.message}\n\n${USAGE}`);
+    } else {
+      process.stderr.write(`mcptape: ${err.message}\n`);
+    }
     process.exit(2);
   },
 );
