@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+- **Security:** key-based redaction now covers JSON returned as text. See SECURITY.md if you have shared cassettes.
+- `--oauth` revokes its tokens when the recording ends, if the server supports it, and says so if it can't.
+- `--redact-pii` redacts email addresses, phone numbers, IP addresses and fields such as `username`.
+- `inspect` says whether personal details were redacted.
+- README: a clear warning that cassettes can contain personal data.
+- Cassette format 0.5; older cassettes still load and replay as recorded.
+
+
 ## 0.3.0
 - **Protocol revision 2026-07-28**, over stdio and HTTP: `server/discover`, multi round-trip requests, `subscriptions/listen`. Clients that negotiate the version by starting a second copy of the server no longer confuse `record` and `auto`.
 - **HTTP:** GET streams, resuming with `Last-Event-ID`, the older HTTP+SSE transport, and HTTP error statuses, on record and replay.

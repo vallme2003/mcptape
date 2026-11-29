@@ -47,6 +47,8 @@ export interface Credentials {
   headers(): Promise<Record<string, string>>;
   /** The server refused them. Resolves true if it's worth one more try. */
   refused?(response: Response): Promise<boolean>;
+  /** Recording is over and saved. */
+  close?(): Promise<void>;
 }
 
 export interface HttpRecordOptions extends AccessOptions {
@@ -169,7 +171,11 @@ export async function recordHttp(opts: HttpRecordOptions): Promise<HttpHandle> {
     server,
     close: async () => {
       await closeServer(server);
-      await rec.save(opts.cassettePath);
+      try {
+        await rec.save(opts.cassettePath);
+      } finally {
+        await opts.credentials?.close?.();
+      }
     },
   };
 }

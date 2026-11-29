@@ -18,7 +18,7 @@ Target: something agent teams at several companies can depend on, governed in th
 
 ## Next (0–3 months)
 - [ ] Publish to npm; worked examples for Claude Code, goose, and the MCP TypeScript and Python SDK clients
-- [ ] OAuth: test with real logins; Client ID Metadata Documents
+- [ ] OAuth: test with more services (renewal, registered client ids); Client ID Metadata Documents
 - [ ] Replay cancelled requests over HTTP; test the Tasks extension
 - [ ] Python package reading the same cassette format, with a pytest fixture
 - [ ] Matchers you can configure per method (e.g. match `tools/call` on name only, or by a custom function)

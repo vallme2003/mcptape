@@ -21,6 +21,8 @@ export interface Summary {
   serverRequests: Record<string, number>;
   notifications: Record<string, number>;
   redacted: boolean;
+  /** Whether personal details were redacted too. */
+  redactedPii: boolean;
 }
 
 export function summarize(cassette: Cassette): Summary {
@@ -79,6 +81,7 @@ export function summarize(cassette: Cassette): Summary {
     serverRequests,
     notifications,
     redacted: !!cassette.redaction,
+    redactedPii: !!cassette.redaction?.rules.some((r) => r.label === "email"),
   };
 }
 
@@ -97,7 +100,7 @@ export function formatSummary(s: Summary): string {
   out.push(`${info}  (protocol ${s.protocolVersion ?? "?"}, ${s.transport})`);
   out.push(`recorded ${s.recordedAt}, ${s.messages} messages over ${(s.durationMs / 1000).toFixed(1)} s`);
   out.push(`server: ${s.server}`);
-  out.push(`redaction: ${s.redacted ? "on" : "OFF (cassette may contain secrets)"}`);
+  out.push(`redaction: ${s.redactedPii ? "on (secrets and personal details)" : s.redacted ? "on (secrets only: may contain personal data)" : "OFF (cassette may contain secrets)"}`);
   out.push("");
   out.push(table(["method", "calls", "errors", "p50 ms", "max ms"], s.methods.map((m) => [m.method, m.count, m.errors, m.p50Ms, m.maxMs])));
   if (s.tools.length) {

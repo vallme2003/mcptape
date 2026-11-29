@@ -16,6 +16,8 @@ export interface RedactionConfig {
   env: string[];
   /** Object keys whose string values are redacted wherever they appear. */
   keys: string[];
+  /** Whether `keys` also apply to JSON inside strings, which is how most tools return it. Since 0.5. */
+  keysInText?: boolean;
 }
 
 export const DEFAULT_RULES: RedactionRule[] = [
@@ -46,8 +48,43 @@ export const DEFAULT_KEYS = [
   "set-cookie",
 ];
 
-export function defaultConfig(): RedactionConfig {
-  return { rules: [...DEFAULT_RULES], env: [], keys: [...DEFAULT_KEYS] };
+/** Personal details with a recognizable form. Not names, which have none. */
+export const PII_RULES: RedactionRule[] = [
+  // The lookbehind and the limit keep this linear on long text with no @, such as base64.
+  { label: "email", pattern: "(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\\.){1,8}[A-Za-z]{2,24}" },
+  { label: "phone", pattern: "(?<![\\w+])\\+[1-9]\\d{0,2}[ .-]?(?:\\(\\d{1,4}\\)[ .-]?)?\\d(?:[ .-]?\\d){5,13}(?![\\w])" },
+  { label: "ip", pattern: "(?<![\\w.])(?!127\\.|0\\.0\\.0\\.0)(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?![\\w.]*\\d)" },
+];
+
+export const PII_KEYS = [
+  "email",
+  "email_address",
+  "emailaddress",
+  "phone",
+  "phone_number",
+  "phonenumber",
+  "first_name",
+  "firstname",
+  "last_name",
+  "lastname",
+  "full_name",
+  "fullname",
+  "username",
+  "preferred_username",
+  "date_of_birth",
+  "dateofbirth",
+  "ssn",
+  "street_address",
+  "streetaddress",
+];
+
+export function defaultConfig(opts: { pii?: boolean } = {}): RedactionConfig {
+  return {
+    rules: [...DEFAULT_RULES, ...(opts.pii ? PII_RULES : [])],
+    env: [],
+    keys: [...DEFAULT_KEYS, ...(opts.pii ? PII_KEYS : [])],
+    keysInText: true,
+  };
 }
 
 /** Values shorter than this are not redacted as env literals: too likely to hit ordinary text. */
@@ -57,6 +94,7 @@ export class Redactor {
   private readonly rules: { label: string; re: RegExp }[];
   private readonly literals: { label: string; value: string }[];
   private readonly keys: Set<string>;
+  private readonly keyInText: RegExp | undefined;
 
   readonly config: RedactionConfig;
 
@@ -71,6 +109,10 @@ export class Redactor {
       .filter((l) => l.value.length >= MIN_LITERAL)
       .sort((a, b) => b.value.length - a.value.length);
     this.keys = new Set(config.keys.map((k) => k.toLowerCase()));
+    if (config.keysInText && config.keys.length) {
+      const names = config.keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+      this.keyInText = new RegExp(`(?<!\\\\)(\\\\*)"(${names})\\1"\\s*:\\s*\\1"`, "gi");
+    }
   }
 
   static none(): Redactor {
@@ -78,7 +120,7 @@ export class Redactor {
   }
 
   string(s: string): string {
-    let out = s;
+    let out = this.keyInText ? redactKeysInText(s, this.keyInText) : s;
     for (const { label, value } of this.literals) {
       if (out.includes(value)) out = out.split(value).join(placeholder(label));
     }
@@ -105,6 +147,38 @@ export class Redactor {
     }
     return v;
   }
+}
+
+/**
+ * Redact `"key": "value"` in text holding JSON, leaving the rest of the text
+ * exactly as it was. JSON nested in JSON strings has its quotes escaped:
+ * 1, 3, 7… backslashes at depth 1, 2, 3….
+ */
+function redactKeysInText(s: string, key: RegExp): string {
+  let out = "";
+  let from = 0;
+  key.lastIndex = 0;
+  for (let m = key.exec(s); m; m = key.exec(s)) {
+    const level = m[1].length;
+    const start = key.lastIndex;
+    let end = start;
+    for (;;) {
+      end = s.indexOf('"', end);
+      if (end === -1) break;
+      let slashes = 0;
+      while (end - slashes > start && s[end - slashes - 1] === "\\") slashes++;
+      if (slashes % ((level + 1) * 2) === level) {
+        end -= level;
+        break;
+      }
+      end++;
+    }
+    // Cut off before the closing quote: the rest is still the value.
+    if (end === -1) end = s.length;
+    out += s.slice(from, start) + placeholder(`key:${m[2]}`);
+    from = key.lastIndex = end;
+  }
+  return from === 0 ? s : out + s.slice(from);
 }
 
 export function placeholder(label: string): string {

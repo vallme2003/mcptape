@@ -72,7 +72,7 @@ For servers that need a login, mcptape adds the credentials and the client needs
 ```sh
 mcptape record tape.json --http --upstream https://host/mcp --bearer-env API_TOKEN
 mcptape record tape.json --http --upstream https://host/mcp --header-env X-API-Key=API_KEY
-mcptape record tape.json --http --upstream https://host/mcp --oauth      # token stays in memory
+mcptape record tape.json --http --upstream https://host/mcp --oauth      # token stays in memory, and is revoked at the end
 ```
 
 While it runs, programs on your machine can use the server through mcptape with those credentials. It only listens on loopback, only forwards the MCP endpoint, and refuses web pages.
@@ -137,12 +137,14 @@ Applies redaction to a cassette recorded without it, or adds rules to one record
 Redaction runs at record time, so secrets never reach the disk. It is on by default:
 
 - **Patterns** for Anthropic, OpenAI, GitHub, AWS, Slack, Google and Stripe keys, JWTs, bearer tokens and PEM private keys.
-- **Keys:** string values under `authorization`, `password`, `secret`, `api_key`, `access_token`, `cookie` and similar keys.
+- **Keys:** string values under `authorization`, `password`, `secret`, `api_key`, `access_token`, `cookie` and similar keys, including in JSON returned as text (0.3.1 and later).
 - **Yours:** `--redact <regex>`, `--redact-env NAME` (the value of an environment variable) and `--redact-key <key>`.
 
 Each secret becomes a labelled placeholder such as `[REDACTED:github-token]`. The cassette stores the rules but never the secret values. Replay applies the same rules to incoming requests, so a request that carries a real token still matches its recording. Use `--no-redact` to turn redaction off.
 
-Redaction is a safety net, not a guarantee. Review cassettes before committing them.
+> **Cassettes can contain personal data.** By default, redaction covers secrets only: names, email addresses and account details that a tool returns are saved as they are. `--redact-pii` also redacts email addresses, phone numbers, IP addresses and fields such as `username`. It can't recognize names, postal addresses or other free text; use `--redact` and `--redact-key` for those.
+
+Redaction is a safety net, not a guarantee. For example, `password: x` in YAML or `PASSWORD=x` in an env file is not recognized. Review cassettes before committing or sharing them.
 
 ## In CI
 
@@ -199,12 +201,13 @@ CI runs the official MCP client against the official reference server, directly,
 | | 2025-era protocol | 2026-07-28 |
 |---|---|---|
 | stdio (`record`, `replay`, `auto`) | CI | CI |
-| Streamable HTTP | CI, and by hand with 9 public servers | CI, and by hand with 5 of those |
+| Streamable HTTP | CI, and by hand with 16 public servers | CI, and by hand with 8 of those |
 | HTTP+SSE (2024-11-05, deprecated) | CI | n/a |
 
-Credentials for remote servers (fixed tokens, OAuth) are tested against a mock authorization server only, not yet with a real login.
+Credentials for remote servers (fixed tokens, OAuth) are tested in CI against mock servers. OAuth login is also tested by hand with one real service; renewing a token, asking for more scope and revoking are mock-tested only.
 
 Known limits:
+- If mcptape is killed, or the server can't revoke tokens, an OAuth login stays valid until it expires.
 - OAuth needs dynamic client registration, or a client id you register (`--oauth-client-id`). Client ID Metadata Documents aren't supported.
 - Over HTTP, a request the recorded client cancelled replays as "no recording". (Over stdio, cancellation is replayed.)
 - A stream that stays silent for 5 minutes while recording is cut, and the client has to reconnect.

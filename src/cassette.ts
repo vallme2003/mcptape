@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import type { RedactionConfig } from "./redact.ts";
 
-export const FORMAT_VERSION = "0.4";
+export const FORMAT_VERSION = "0.5";
 
 export type Direction = "c2s" | "s2c";
 

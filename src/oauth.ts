@@ -20,6 +20,8 @@ interface ServerMetadata {
   issuer: string;
   authorization_endpoint: string;
   token_endpoint: string;
+  revocation_endpoint?: string;
+  revocation_endpoint_auth_methods_supported?: string[];
   registration_endpoint?: string;
   code_challenge_methods_supported?: string[];
   authorization_response_iss_parameter_supported?: boolean;
@@ -27,9 +29,16 @@ interface ServerMetadata {
   client_id_metadata_document_supported?: boolean;
 }
 
+interface Client {
+  id: string;
+  secret?: string;
+}
+
 interface Tokens {
   access_token: string;
   refresh_token?: string;
+  /** The client they were issued to: each login may register its own. */
+  client: Client;
   expires_at?: number;
 }
 
@@ -60,7 +69,8 @@ export class OAuth implements Credentials {
   private readonly upstream: URL;
   private tokens: Tokens | undefined;
   private found: Discovered | undefined;
-  private client: { id: string; secret?: string } | undefined;
+  private client: Client | undefined;
+  private closed = false;
   private scope: string | undefined;
   private busy: Promise<void> | undefined;
 
@@ -77,6 +87,7 @@ export class OAuth implements Credentials {
   }
 
   async refused(res: Response): Promise<boolean> {
+    if (this.closed) return false;
     const challenge = parseChallenge(res.headers.get("www-authenticate"));
     if (res.status === 403) {
       const more = challenge.error === "insufficient_scope" ? challenge.scope : undefined;
@@ -105,6 +116,36 @@ export class OAuth implements Credentials {
     await this.authorize();
   }
 
+  /** Give the tokens back, so nothing outlives the recording. Never throws. */
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.busy?.catch(() => {});
+    const tokens = this.tokens;
+    this.tokens = undefined;
+    if (tokens) await this.revoke(tokens);
+  }
+
+  private async revoke(t: Tokens): Promise<void> {
+    const as = this.found?.as;
+    if (!as?.revocation_endpoint) {
+      process.stderr.write("mcptape: this server can't revoke tokens: the login stays valid until it expires\n");
+      return;
+    }
+    try {
+      const url = requireSecure(as.revocation_endpoint, "the revocation endpoint");
+      // The refresh token first: it could be used to get new access tokens.
+      for (const [hint, token] of [["refresh_token", t.refresh_token], ["access_token", t.access_token]] as const) {
+        if (!token) continue;
+        const { headers, body } = this.authenticated(t.client, { token, token_type_hint: hint }, as.revocation_endpoint_auth_methods_supported);
+        const res = await fetch(url, { method: "POST", redirect: "error", headers, body, signal: AbortSignal.timeout(5000) });
+        await res.body?.cancel();
+        if (!res.ok) throw new Error(`status ${res.status}`);
+      }
+    } catch (err) {
+      process.stderr.write(`mcptape: could not revoke the login (${(err as Error).message}): remove mcptape in your account's settings to end it\n`);
+    }
+  }
+
   private async once(work: () => Promise<void>): Promise<void> {
     this.busy ??= work().finally(() => (this.busy = undefined));
     await this.busy;
@@ -131,7 +172,7 @@ export class OAuth implements Credentials {
     return { as: await metadata(this.upstream.origin), resource: this.upstream.origin + path };
   }
 
-  private async register(as: ServerMetadata, redirectUri: string): Promise<{ id: string; secret?: string }> {
+  private async register(as: ServerMetadata, redirectUri: string): Promise<Client> {
     if (!as.registration_endpoint) {
       throw new Error(`${as.issuer} has no dynamic client registration: register a client there (redirect http://127.0.0.1/callback) and pass --oauth-client-id`);
     }
@@ -171,7 +212,7 @@ export class OAuth implements Credentials {
     try {
       const redirectUri = `http://127.0.0.1:${(callback.address() as AddressInfo).port}/callback`;
       // Registrations made here name one port, so each login that needs one makes its own.
-      const client = this.opts.clientId ? this.client! : (this.client = await this.register(as, redirectUri));
+      const client = this.client ?? (await this.register(as, redirectUri));
       const url = requireSecure(as.authorization_endpoint, "the login page");
       const params = {
         response_type: "code",
@@ -194,7 +235,9 @@ export class OAuth implements Credentials {
       }
       const code = got.get("code");
       if (!code) throw new Error(`login failed: ${got.get("error") ?? "no code"}`);
-      this.tokens = await this.exchange({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier });
+      const previous = this.tokens;
+      this.tokens = await this.exchange(client, { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier });
+      if (previous) await this.revoke(previous);
     } finally {
       clearTimeout(timer);
       callback.close();
@@ -203,10 +246,10 @@ export class OAuth implements Credentials {
   }
 
   private async renew(): Promise<void> {
-    const refresh_token = this.tokens?.refresh_token;
-    if (refresh_token) {
+    const { refresh_token, client } = this.tokens ?? {};
+    if (refresh_token && client) {
       try {
-        this.tokens = { refresh_token, ...(await this.exchange({ grant_type: "refresh_token", refresh_token })) };
+        this.tokens = { refresh_token, ...(await this.exchange(client, { grant_type: "refresh_token", refresh_token })) };
         return;
       } catch {
         // Fall through to a new login.
@@ -216,23 +259,29 @@ export class OAuth implements Credentials {
     await this.authorize();
   }
 
-  private async exchange(grant: Record<string, string>): Promise<Tokens> {
-    const { as, resource } = this.found!;
-    const { id, secret } = this.client!;
+  /** A form request as this client, authenticated the way the server supports. */
+  private authenticated({ id, secret }: Client, form: Record<string, string>, supported?: string[]) {
     const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded", accept: "application/json" };
-    const body = new URLSearchParams({ ...grant, resource });
-    const methods = as.token_endpoint_auth_methods_supported ?? ["client_secret_basic"];
+    const body = new URLSearchParams(form);
+    const methods = supported ?? ["client_secret_basic"];
     if (secret && !methods.includes("client_secret_post")) {
       headers.authorization = `Basic ${Buffer.from(`${encodeURIComponent(id)}:${encodeURIComponent(secret)}`).toString("base64")}`;
     } else {
       body.set("client_id", id);
       if (secret) body.set("client_secret", secret);
     }
+    return { headers, body };
+  }
+
+  private async exchange(client: Client, grant: Record<string, string>): Promise<Tokens> {
+    const { as, resource } = this.found!;
+    const { headers, body } = this.authenticated(client, { ...grant, resource }, as.token_endpoint_auth_methods_supported);
     const res = await fetch(requireSecure(as.token_endpoint, "the token endpoint"), { method: "POST", redirect: "error", headers, body });
     const t = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
     if (!res.ok || !t.access_token) throw new Error(`token request failed (${res.status}${t.error ? `, ${t.error}` : ""})`);
     return {
       access_token: t.access_token,
+      client,
       ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
       ...(t.expires_in ? { expires_at: Date.now() + t.expires_in * 1000 } : {}),
     };

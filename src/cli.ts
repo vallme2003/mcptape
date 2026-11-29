@@ -12,7 +12,7 @@ import { customRule, defaultConfig, Redactor, type RedactionConfig } from "./red
 import { replay } from "./replay.ts";
 import { formatReport, type ReplayReport } from "./session.ts";
 
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 
 const USAGE = `mcptape ${VERSION}: record and replay MCP sessions
 
@@ -42,6 +42,7 @@ Redaction (record, auto, redact). Built-in secret patterns are on by default:
   --redact <regex>       also redact text matching this pattern (repeatable)
   --redact-env <NAME>    also redact the value of this environment variable (repeatable)
   --redact-key <key>     also redact string values under this object key (repeatable)
+  --redact-pii           also redact emails, phone numbers, IP addresses and fields such as "username"
   --no-redact            turn all redaction off
 
 Credentials (record --http). mcptape adds them, so the client needs none. Never recorded:
@@ -65,6 +66,7 @@ const redactionOptions = {
   redact: { type: "string", multiple: true },
   "redact-env": { type: "string", multiple: true },
   "redact-key": { type: "string", multiple: true },
+  "redact-pii": { type: "boolean" },
   "no-redact": { type: "boolean" },
 } as const;
 
@@ -107,8 +109,9 @@ function parse(
 }
 
 function redactionFrom(v: Record<string, unknown>): RedactionConfig | undefined {
+  if (v["no-redact"] && v["redact-pii"]) throw new UsageError("--no-redact and --redact-pii can't be combined");
   if (v["no-redact"]) return undefined;
-  const cfg = defaultConfig();
+  const cfg = defaultConfig({ pii: !!v["redact-pii"] });
   ((v.redact as string[]) ?? []).forEach((p, i) => cfg.rules.push(customRule(p, i)));
   cfg.env.push(...((v["redact-env"] as string[]) ?? []));
   cfg.keys.push(...((v["redact-key"] as string[]) ?? []));
@@ -172,6 +175,7 @@ async function credentialsFrom(v: Record<string, unknown>, redaction: RedactionC
     return {
       headers: async () => ({ ...fixed, ...(await oauth.headers()) }),
       refused: (res) => oauth.refused(res),
+      close: () => oauth.close(),
     };
   }
   return Object.keys(fixed).length ? { headers: async () => fixed } : undefined;
@@ -184,7 +188,11 @@ async function cmdRecord(args: string[]): Promise<number> {
   if (v.http) {
     if (!v.upstream) throw new UsageError("--http needs --upstream <url>");
     const credentials = await credentialsFrom(v, redaction);
-    const h = await recordHttp({ cassettePath, credentials, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction, allowedOrigins: v["allow-origin"] as string[] });
+    const starting = recordHttp({ cassettePath, credentials, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction, allowedOrigins: v["allow-origin"] as string[] });
+    const h = await starting.catch(async (err) => {
+      await credentials?.close?.();
+      throw err;
+    });
     process.stderr.write(`mcptape: recording ${v.upstream} — point your client at ${h.url} (Ctrl-C to save)\n`);
     await untilSignal();
     await h.close();
@@ -266,6 +274,7 @@ async function cmdRedact(args: string[]): Promise<number> {
         rules: dedupeBy([...cassette.redaction.rules, ...cfg.rules], (r) => r.pattern),
         env: [...new Set([...cassette.redaction.env, ...cfg.env])],
         keys: [...new Set([...cassette.redaction.keys, ...cfg.keys])],
+        keysInText: true,
       }
     : cfg;
   const r = new Redactor(merged);

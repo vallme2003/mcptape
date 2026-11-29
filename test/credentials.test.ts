@@ -27,13 +27,13 @@ const read = async (q: IncomingMessage) => {
 };
 
 /** An authorization server and an MCP server that check what the specs require of a client. */
-async function world(over: { prm?: object; as?: object; iss?: string | null; scopeNeeded?: string } = {}) {
-  const seen = { logins: 0, refreshes: 0, mcp: [] as string[], registered: {} as Record<string, unknown> };
+async function world(over: { prm?: object; as?: object; iss?: string | null; scopeNeeded?: string; revokeStatus?: number } = {}) {
+  const seen = { logins: 0, refreshes: 0, revoked: [] as string[], mcp: [] as string[], registered: {} as Record<string, unknown> };
   let challenge = "", redirect = "", scope = "", valid = "", n = 0;
   const as = await serve(async (q, s, origin) => {
     const u = new URL(q.url!, origin);
     if (u.pathname === "/.well-known/oauth-authorization-server") {
-      return json(s, { issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, registration_endpoint: `${origin}/register`, code_challenge_methods_supported: ["S256"], ...over.as });
+      return json(s, { issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, registration_endpoint: `${origin}/register`, code_challenge_methods_supported: ["S256"], revocation_endpoint: `${origin}/revoke`, ...over.as });
     }
     if (u.pathname === "/register") {
       seen.registered = JSON.parse(await read(q));
@@ -63,6 +63,12 @@ async function world(over: { prm?: object; as?: object; iss?: string | null; sco
       }
       valid = `access-secret-${++n}`;
       return json(s, { access_token: valid, token_type: "Bearer", refresh_token: "refresh-secret" });
+    }
+    if (u.pathname === "/revoke") {
+      const f = new URLSearchParams(await read(q));
+      assert.equal(f.get("client_id"), "c1");
+      seen.revoked.push(f.get("token")!);
+      return void s.writeHead(over.revokeStatus ?? 200).end();
     }
     s.writeHead(404).end();
   });
@@ -99,7 +105,26 @@ test("OAuth: discovers, registers, logs in with PKCE, refreshes, and never recor
     await h.close();
     w.stop();
   }
+  assert.deepEqual(w.seen.revoked, ["refresh-secret", "access-secret-2"], "the login ends with the recording");
   assert.doesNotMatch(await readFile(path, "utf8"), /access-secret|refresh-secret|code1/);
+});
+
+test("OAuth: a failed revocation is reported, and never costs the recording", async (t) => {
+  const said: string[] = [];
+  t.mock.method(process.stderr, "write", (s: string) => (said.push(s), true));
+  for (const over of [{ revokeStatus: 500 }, { as: { revocation_endpoint: undefined } }, { as: { revocation_endpoint: "http://evil.example/r" } }]) {
+    const w = await world(over);
+    const path = await tempPath();
+    const oauth = oauthFor(`${w.mcp.origin}/mcp`);
+    const h = await recordHttp({ cassettePath: path, upstream: `${w.mcp.origin}/mcp`, credentials: oauth });
+    assert.equal((await post(h.url)).status, 200);
+    await h.close();
+    w.stop();
+    assert.match(await readFile(path, "utf8"), /"ok": true/);
+  }
+  t.mock.restoreAll();
+  assert.match(said.join(""), /status 500[^]*can't revoke[^]*needs https/);
+  assert.doesNotMatch(said.join(""), /secret/);
 });
 
 test("OAuth: asks for more scope when the server says it's needed", async () => {
@@ -110,6 +135,7 @@ test("OAuth: asks for more scope when the server says it's needed", async () => 
     assert.equal((await post(h.url)).status, 403, "one login per request at most");
     assert.equal((await post(h.url)).status, 200);
     assert.equal(w.scope(), "read write");
+    assert.deepEqual(w.seen.revoked, ["refresh-secret", "access-secret-1"], "the login it replaced");
   } finally {
     await h.close();
     w.stop();

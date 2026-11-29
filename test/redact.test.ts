@@ -80,3 +80,43 @@ test("secrets never reach the cassette, and replay still matches requests that c
   );
   assert.equal(textOf(responses[1]), "token=[REDACTED:env:FIXTURE_TOKEN] key=[REDACTED:anthropic-key]");
 });
+
+test("sensitive keys are redacted in JSON text, at any depth, leaving the rest as it was", () => {
+  const r = new Redactor(defaultConfig());
+  const value = 'a"b\\c\\"d\\\\';
+  for (const v of [value, "", "\\", '"', "plain", "ünï 🎙"]) {
+    let text = JSON.stringify({ a: 1, Password: v, note: 'say "password": no', api_key: v, z: [true] });
+    let want = JSON.stringify({ a: 1, Password: "[REDACTED:key:Password]", note: 'say "password": no', api_key: "[REDACTED:key:api_key]", z: [true] });
+    for (let depth = 0; depth < 4; depth++) {
+      assert.equal(r.string(text), want, `depth ${depth}, value ${JSON.stringify(v)}`);
+      assert.equal(r.string(want), want, "redacting twice changes nothing");
+      text = JSON.stringify({ inner: text });
+      want = JSON.stringify({ inner: want });
+    }
+  }
+  assert.equal(r.string('{ "password" : "x", "n": 1 }'), '{ "password" : "[REDACTED:key:password]", "n": 1 }');
+  assert.equal(r.string('{"password":"cut off'), '{"password":"[REDACTED:key:password]');
+  assert.equal(r.string('{"password_hint":"ok","password":5}'), '{"password_hint":"ok","password":5}');
+});
+
+test("older cassettes keep the rules they were recorded with", () => {
+  const { keysInText: _, ...old } = defaultConfig();
+  assert.equal(new Redactor(old).string('{"password":"x"}'), '{"password":"x"}');
+});
+
+test("--redact-pii covers personal details with a recognizable form, and is off by default", () => {
+  const text = "Ann <ann.lee+x@mail.example.co.uk>, +1 (415) 555-0132, from 203.0.113.9";
+  assert.equal(new Redactor(defaultConfig()).string(text), text);
+  const r = new Redactor(defaultConfig({ pii: true }));
+  assert.equal(r.string(text), "Ann <[REDACTED:email]>, [REDACTED:phone], from [REDACTED:ip]");
+  assert.equal(r.string('{"username":"annlee","id":7}'), '{"username":"[REDACTED:key:username]","id":7}');
+  const fine = "1+1=2, 2026-11-29T10:00:00+0100, v1.2.3, 127.0.0.1:80, 1.2.3.4.5, @scope/pkg, +5";
+  assert.equal(r.string(fine), fine);
+});
+
+test("redaction stays fast on large text", () => {
+  const r = new Redactor(defaultConfig({ pii: true }));
+  const started = Date.now();
+  for (const unit of ["abcDEF123+/", "a.b-c_", "\\", '\\"', '"password":"', "1.", "+1 2", "-----BEGIN "]) r.string(unit.repeat(Math.ceil(400_000 / unit.length)));
+  assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+});
