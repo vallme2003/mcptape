@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { readCassette } from "../src/cassette.ts";
 import { record } from "../src/record.ts";
-import { customRule, defaultConfig, placeholder, Redactor } from "../src/redact.ts";
+import { customRule, defaultConfig, placeholder, redactCommand, Redactor } from "../src/redact.ts";
 import { replay } from "../src/replay.ts";
 import { call, drive, INIT, SERVER, tempPath, textOf } from "./helpers.ts";
 
@@ -119,4 +119,13 @@ test("redaction stays fast on large text", () => {
   const started = Date.now();
   for (const unit of ["abcDEF123+/", "a.b-c_", "\\", '\\"', '"password":"', "1.", "+1 2", "-----BEGIN "]) r.string(unit.repeat(Math.ceil(400_000 / unit.length)));
   assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+});
+
+test("secrets in the server's command line are redacted, ordinary arguments kept", () => {
+  const X = "[REDACTED:argument]";
+  const r = new Redactor(defaultConfig());
+  const cmd = ["npx", "-y", "@scope/server-auth", "--token", "abc", "--api-key=def", "-p", "8080", "--password", "--verbose", "DB_PASSWORD=p w", "--header", "X-API-Key: ghi", "postgresql://me:pw@db.example/app", "https://h.example/mcp?key=jkl", "C:\\dir\\a.js", "/path/to/tokens"];
+  const want = ["npx", "-y", "@scope/server-auth", "--token", X, `--api-key=${X}`, "-p", "8080", "--password", "--verbose", `DB_PASSWORD=${X}`, "--header", `X-API-Key: ${X}`, `postgresql://${X}@db.example/app`, `https://h.example/mcp?${X}`, "C:\\dir\\a.js", "/path/to/tokens"];
+  assert.deepEqual(redactCommand(cmd, r), want);
+  assert.deepEqual(redactCommand(want, r), want, "redacting twice changes nothing");
 });

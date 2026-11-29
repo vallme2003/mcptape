@@ -1,5 +1,5 @@
 import { FORMAT_VERSION, writeCassette, type Cassette, type Direction, type JsonRpcMessage, type TapeEvent } from "./cassette.ts";
-import { Redactor, type RedactionConfig } from "./redact.ts";
+import { redactServer, Redactor, type RedactionConfig } from "./redact.ts";
 
 /** Where an HTTP message was seen. */
 export type At = Pick<TapeEvent, "ch" | "status">;
@@ -22,7 +22,7 @@ export class Recorder {
       mcptape: FORMAT_VERSION,
       recordedAt: new Date(this.started).toISOString(),
       transport,
-      server: redaction ? this.redactor.value(server) : server,
+      server: redaction ? redactServer(server, this.redactor) : server,
       ...(redaction ? { redaction } : {}),
       events: [],
     };

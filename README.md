@@ -138,6 +138,7 @@ Redaction runs at record time, so secrets never reach the disk. It is on by defa
 
 - **Patterns** for Anthropic, OpenAI, GitHub, AWS, Slack, Google and Stripe keys, JWTs, bearer tokens and PEM private keys.
 - **Keys:** string values under `authorization`, `password`, `secret`, `api_key`, `access_token`, `cookie` and similar keys, including in JSON returned as text (0.3.1 and later).
+- **The server's command line:** values of sensitive flags, variables and headers, and credentials in URLs.
 - **Yours:** `--redact <regex>`, `--redact-env NAME` (the value of an environment variable) and `--redact-key <key>`.
 
 Each secret becomes a labelled placeholder such as `[REDACTED:github-token]`. The cassette stores the rules but never the secret values. Replay applies the same rules to incoming requests, so a request that carries a real token still matches its recording. Use `--no-redact` to turn redaction off.

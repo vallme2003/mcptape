@@ -40,7 +40,7 @@ Over HTTP, the bodies of every POST, every JSON response and every SSE `data:` p
 
 `redaction.rules[]` holds `{ label, pattern, flags? }`, where `pattern` is an ECMAScript regular expression. `env[]` names environment variables, and their values are redacted as literal strings (values shorter than 6 characters are skipped). `keys[]` lists object keys, compared case-insensitively, whose string values are redacted wherever they appear. When `keysInText` is true, that includes JSON inside strings, at any depth of nesting; the rest of the string is unchanged.
 
-Each match is replaced with `[REDACTED:<label>]`. Env values use the label `env:<NAME>` and keys use `key:<key>`. Keys in text are applied first, then env literals, then rules in order.
+Each match is replaced with `[REDACTED:<label>]`. Env values use the label `env:<NAME>` and keys use `key:<key>`. `server.command` is redacted more strictly, since it is never matched. Keys in text are applied first, then env literals, then rules in order.
 
 A replayer **must** apply the same redaction to incoming requests before matching them, looking env values up in its own environment.
 

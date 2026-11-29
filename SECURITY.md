@@ -5,7 +5,7 @@ Please report vulnerabilities privately through GitHub's **Report a vulnerabilit
 
 ## Fixed issues
 
-**0.3.1 (affects 0.2.0 to 0.3.0, all transports).** Key-based redaction (`password`, `api_key` and so on) didn't look inside JSON that a tool returned as text, which is how many tools return it. Such values were saved unless they also matched a known secret pattern. Run `mcptape redact <cassette>` with 0.3.1 on cassettes you keep. If you shared one that held a secret this way, rotate that secret.
+**0.3.1 (affects 0.2.0 to 0.3.0, all transports).** Key-based redaction (`password`, `api_key` and so on) didn't look inside JSON that a tool returned as text, which is how many tools return it. Secrets in the server's command line (`--token abc`, `postgresql://user:password@host`) weren't recognized either. Such values were saved unless they also matched a known secret pattern. Run `mcptape redact <cassette>` with 0.3.1 on cassettes you keep. If you shared one that held a secret this way, rotate that secret.
 
 **0.2.3 (affects 0.2.0 to 0.2.2, HTTP mode only: `record --http` and `replay --http`). stdio is not affected.**
 - `record --http` could be made to send a request, including its `Authorization` header, to another host through a request path such as `//other.host/x`.

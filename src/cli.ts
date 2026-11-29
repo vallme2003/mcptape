@@ -8,7 +8,7 @@ import { OAuth } from "./oauth.ts";
 import { recordHttp, replayHttp, type Credentials } from "./http.ts";
 import { formatSummary, summarize } from "./inspect.ts";
 import { record } from "./record.ts";
-import { customRule, defaultConfig, Redactor, type RedactionConfig } from "./redact.ts";
+import { customRule, defaultConfig, redactServer, Redactor, type RedactionConfig } from "./redact.ts";
 import { replay } from "./replay.ts";
 import { formatReport, type ReplayReport } from "./session.ts";
 
@@ -278,13 +278,13 @@ async function cmdRedact(args: string[]): Promise<number> {
       }
     : cfg;
   const r = new Redactor(merged);
-  const before = JSON.stringify(cassette.events);
+  const before = JSON.stringify([cassette.events, cassette.server]);
   cassette.events = cassette.events.map((e) => ({ ...e, msg: r.value(e.msg) }));
-  cassette.server = r.value(cassette.server);
+  cassette.server = redactServer(cassette.server, r);
   cassette.redaction = merged;
   const out = (v.out as string) ?? path;
   await writeCassette(out, cassette);
-  const changed = before !== JSON.stringify(cassette.events);
+  const changed = before !== JSON.stringify([cassette.events, cassette.server]);
   process.stderr.write(`mcptape: ${changed ? "redacted" : "nothing to redact in"} ${path}${out !== path ? ` → ${out}` : ""}\n`);
   return 0;
 }

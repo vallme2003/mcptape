@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.3.1
-- **Security:** key-based redaction now covers JSON returned as text. See SECURITY.md if you have shared cassettes.
+- **Security:** key-based redaction now covers JSON returned as text, and secrets in the server's command line are redacted. See SECURITY.md if you have shared cassettes.
 - `--oauth` revokes its tokens when the recording ends, if the server supports it, and says so if it can't.
 - `--redact-pii` redacts email addresses, phone numbers, IP addresses and fields such as `username`.
 - `inspect` says whether personal details were redacted.

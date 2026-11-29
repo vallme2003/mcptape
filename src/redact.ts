@@ -149,6 +149,32 @@ export class Redactor {
   }
 }
 
+const SENSITIVE_NAME = /token|secret|passw|pwd|api[-_]?key|access[-_]?key|private[-_]?key|auth|credential|cookie/i;
+
+export function redactServer<T extends { command?: string[]; url?: string }>(server: T, redactor: Redactor): T {
+  return { ...redactor.value(server), ...(server.command ? { command: redactCommand(server.command, redactor) } : {}) };
+}
+
+/**
+ * Redact a server's command line. It's kept for information only, so this
+ * can afford to be strict: values of flags, variables and headers with
+ * sensitive names, and passwords and queries in URLs.
+ */
+export function redactCommand(command: string[], redactor: Redactor): string[] {
+  const hidden = placeholder("argument");
+  return command.map((arg, i) => {
+    const previous = command[i - 1] ?? "";
+    if (i > 0 && /^--?[\w-]+$/.test(previous) && SENSITIVE_NAME.test(previous) && !arg.startsWith("--")) return hidden;
+    const named = /^(-{0,2}[\w.-]+\s*[=:]\s*)(?!\/\/)(.+)$/s.exec(arg);
+    if (i > 0 && named && SENSITIVE_NAME.test(named[1])) return named[1] + hidden;
+    return redactor.string(
+      arg
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, `$1${hidden}@`)
+        .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]+)\?[^\s#]*/gi, `$1?${hidden}`),
+    );
+  });
+}
+
 /**
  * Redact `"key": "value"` in text holding JSON, leaving the rest of the text
  * exactly as it was. JSON nested in JSON strings has its quotes escaped:
