@@ -105,17 +105,8 @@ test("record survives a server that exits immediately", async () => {
 
 test("record fails for a command that cannot be started", async () => {
   const path = await tempPath();
-  let code: number | undefined;
-  const run = drive(
-    (input, output) =>
-      record({ cassettePath: path, command: ["mcptape-no-such-binary"], input, output }).then((c) => (code = c)),
-    [],
+  await assert.rejects(
+    drive((input, output) => record({ cassettePath: path, command: ["mcptape-no-such-binary"], input, output }), []),
+    /cannot start/,
   );
-  if (process.platform === "win32") {
-    // Windows starts servers through cmd.exe (so `npx` and .cmd shims work), which reports a missing command as a non-zero exit.
-    await run;
-    assert.notEqual(code, 0);
-  } else {
-    await assert.rejects(run, /cannot start/);
-  }
 });
