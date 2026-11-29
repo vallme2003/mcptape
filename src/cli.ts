@@ -4,14 +4,15 @@ import { basename } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { readCassette, writeCassette } from "./cassette.ts";
 import { diffCassettes, formatChanges, formatMarkdown } from "./diff.ts";
-import { recordHttp, replayHttp } from "./http.ts";
+import { OAuth } from "./oauth.ts";
+import { recordHttp, replayHttp, type Credentials } from "./http.ts";
 import { formatSummary, summarize } from "./inspect.ts";
 import { record } from "./record.ts";
 import { customRule, defaultConfig, Redactor, type RedactionConfig } from "./redact.ts";
 import { replay } from "./replay.ts";
 import { formatReport, type ReplayReport } from "./session.ts";
 
-const VERSION = "0.2.3";
+const VERSION = "0.3.0";
 
 const USAGE = `mcptape ${VERSION}: record and replay MCP sessions
 
@@ -43,6 +44,13 @@ Redaction (record, auto, redact). Built-in secret patterns are on by default:
   --redact-key <key>     also redact string values under this object key (repeatable)
   --no-redact            turn all redaction off
 
+Credentials (record --http). mcptape adds them, so the client needs none. Never recorded:
+  --bearer-env <NAME>           send this environment variable as a bearer token
+  --header-env <Header>=<NAME>  send it as this header (repeatable)
+  --oauth                       log in with OAuth in your browser; the token stays in memory
+  --oauth-client-id <id>        for servers without dynamic client registration
+  --oauth-client-secret-env <NAME>, --oauth-scope <scopes>
+
 HTTP:
   --allow-origin <origin>  accept this browser origin (repeatable; loopback origins are always accepted)
 
@@ -67,6 +75,15 @@ const httpOptions = {
   host: { type: "string" },
   path: { type: "string" },
   "allow-origin": { type: "string", multiple: true },
+} as const;
+
+const credentialOptions = {
+  "bearer-env": { type: "string" },
+  "header-env": { type: "string", multiple: true },
+  oauth: { type: "boolean" },
+  "oauth-client-id": { type: "string" },
+  "oauth-client-secret-env": { type: "string" },
+  "oauth-scope": { type: "string" },
 } as const;
 
 const replayOptions = {
@@ -124,13 +141,50 @@ function finishReplay(report: ReplayReport, strict: boolean): number {
   return strict && dirty ? 3 : 0;
 }
 
+function secret(name: unknown, flag: string): string {
+  const value = process.env[name as string];
+  if (!value) throw new UsageError(`${flag}: environment variable ${name} is not set`);
+  return value;
+}
+
+/** Credentials come from the environment or a login, never the command line, where other processes could read them. */
+async function credentialsFrom(v: Record<string, unknown>, redaction: RedactionConfig | undefined): Promise<Credentials | undefined> {
+  const fixed: Record<string, string> = {};
+  if (v["bearer-env"]) {
+    fixed.authorization = `Bearer ${secret(v["bearer-env"], "--bearer-env")}`;
+    redaction?.env.push(v["bearer-env"] as string);
+  }
+  for (const pair of (v["header-env"] as string[]) ?? []) {
+    const m = /^([^=]+)=(.+)$/.exec(pair);
+    if (!m) throw new UsageError("--header-env takes <Header>=<ENV_NAME>");
+    fixed[m[1].toLowerCase()] = secret(m[2], "--header-env");
+    redaction?.env.push(m[2]);
+  }
+  if (v.oauth) {
+    if (fixed.authorization) throw new UsageError("--oauth and an authorization header can't be combined");
+    const oauth = new OAuth({
+      upstream: v.upstream as string,
+      clientId: v["oauth-client-id"] as string | undefined,
+      clientSecret: v["oauth-client-secret-env"] ? secret(v["oauth-client-secret-env"], "--oauth-client-secret-env") : undefined,
+      scope: v["oauth-scope"] as string | undefined,
+    });
+    await oauth.login();
+    return {
+      headers: async () => ({ ...fixed, ...(await oauth.headers()) }),
+      refused: (res) => oauth.refused(res),
+    };
+  }
+  return Object.keys(fixed).length ? { headers: async () => fixed } : undefined;
+}
+
 async function cmdRecord(args: string[]): Promise<number> {
-  const { values: v, positionals, command } = parse(args, { ...redactionOptions, ...httpOptions });
+  const { values: v, positionals, command } = parse(args, { ...redactionOptions, ...httpOptions, ...credentialOptions });
   const cassettePath = one(positionals, "cassette path");
   const redaction = redactionFrom(v);
   if (v.http) {
     if (!v.upstream) throw new UsageError("--http needs --upstream <url>");
-    const h = await recordHttp({ cassettePath, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction, allowedOrigins: v["allow-origin"] as string[] });
+    const credentials = await credentialsFrom(v, redaction);
+    const h = await recordHttp({ cassettePath, credentials, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction, allowedOrigins: v["allow-origin"] as string[] });
     process.stderr.write(`mcptape: recording ${v.upstream} — point your client at ${h.url} (Ctrl-C to save)\n`);
     await untilSignal();
     await h.close();

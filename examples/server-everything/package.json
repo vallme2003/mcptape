@@ -9,10 +9,12 @@
     "inspect": "mcptape inspect tapes/golden.json",
     "record-changed": "node client.mjs calls-changed.json -- mcptape record tapes/changed.json -- node node_modules/@modelcontextprotocol/server-everything/dist/index.js stdio",
     "diff": "mcptape diff tapes/golden.json tapes/changed.json",
-    "test": "node verify.mjs"
+    "test": "node verify.mjs",
+    "matrix": "node matrix.mjs"
   },
   "dependencies": {
     "@mcptape/cli": "file:../..",
+    "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server-everything": "2.4.0"
   }
 }

@@ -2,6 +2,9 @@ export {
   canonical,
   FORMAT_VERSION,
   interactions,
+  timeline,
+  type Subscription,
+  type Timeline,
   readCassette,
   writeCassette,
   type Cassette,
@@ -10,7 +13,8 @@ export {
   type TapeEvent,
 } from "./cassette.ts";
 export { calls, diffCassettes, formatChanges, formatMarkdown, type Call, type Change, type DiffOptions } from "./diff.ts";
-export { recordHttp, replayHttp, type HttpHandle, type HttpRecordOptions, type HttpReplayOptions } from "./http.ts";
+export { OAuth, type OAuthOptions } from "./oauth.ts";
+export { recordHttp, replayHttp, type Credentials, type HttpHandle, type HttpRecordOptions, type HttpReplayOptions } from "./http.ts";
 export { formatSummary, summarize, type Summary } from "./inspect.ts";
 export { record, type RecordOptions } from "./record.ts";
 export { Recorder } from "./recorder.ts";

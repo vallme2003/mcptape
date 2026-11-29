@@ -27,7 +27,7 @@ export function calls(cassette: Cassette, opts: DiffOptions = {}): Call[] {
   const skip = new Set(opts.ignoreTools ?? []);
   const paths = (opts.ignorePaths ?? []).map((p) => p.split("."));
   return interactions(cassette)
-    .filter((it) => (opts.all ? it.method !== "initialize" : it.method === "tools/call"))
+    .filter((it) => (opts.all ? it.method !== "initialize" && it.method !== "server/discover" : it.method === "tools/call"))
     .map(toCall)
     .filter((c) => !(c.method === "tools/call" && c.name && skip.has(c.name)))
     .map((c) => ({ ...c, args: strip(c.args, paths), outcome: strip(c.outcome, paths) }));
@@ -40,9 +40,16 @@ function toCall(it: Interaction): Call {
     method: it.method,
     name: named ? p.name : it.method === "resources/read" ? p.uri : undefined,
     args: named ? (p.arguments ?? {}) : (it.params ?? {}),
-    outcome: it.response.error ? { error: it.response.error } : it.response.result,
+    outcome: it.response.error ? { error: it.response.error } : withoutState(it.response.result),
     latencyMs: it.latencyMs,
   };
+}
+
+/** `requestState` is opaque to the client and new every time. */
+function withoutState(result: unknown): unknown {
+  if (!result || typeof result !== "object" || Array.isArray(result) || !("requestState" in result)) return result;
+  const { requestState: _, ...rest } = result as Record<string, unknown>;
+  return rest;
 }
 
 /**

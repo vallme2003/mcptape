@@ -100,7 +100,7 @@ test("HTTP replay answers JSON, streams recorded notifications, and reports miss
   try {
     const r1 = await post(h.url, { ...init, id: 50 });
     assert.equal(r1.messages[0].id, 50);
-    assert.equal(r1.headers.get("mcp-session-id"), "mcptape-replay");
+    assert.ok(r1.headers.get("mcp-session-id"));
     const note = await post(h.url, { jsonrpc: "2.0", method: "notifications/initialized" });
     assert.equal(note.status, 202);
     const r2 = await post(h.url, { ...echo, id: 51 });
@@ -111,7 +111,9 @@ test("HTTP replay answers JSON, streams recorded notifications, and reports miss
     assert.equal(miss.messages[0].error?.code, -32001);
     const batch = await post(h.url, [{ ...echo, id: 60 }, { ...echo, id: 61 }]);
     assert.deepEqual((batch.messages[0] as unknown as JsonRpcMessage[]).map((m) => m.id), [60, 61]);
-    assert.equal((await fetch(h.url)).status, 405);
+    const stream = await fetch(h.url);
+    assert.match(stream.headers.get("content-type")!, /event-stream/, "2025-era clients may open a GET stream");
+    await stream.body!.cancel();
   } finally {
     await h.close();
   }

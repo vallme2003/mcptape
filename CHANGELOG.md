@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+- **Protocol revision 2026-07-28**, over stdio and HTTP: `server/discover`, multi round-trip requests, `subscriptions/listen`. Clients that negotiate the version by starting a second copy of the server no longer confuse `record` and `auto`.
+- **HTTP:** GET streams, resuming with `Last-Event-ID`, the older HTTP+SSE transport, and HTTP error statuses, on record and replay.
+- **Credentials** for remote servers: `--bearer-env`, `--header-env`, `--oauth`.
+- **Windows:** server commands and arguments with spaces and special characters.
+- **Fixed:** progress notifications carried the recorded client's token, so a new client lost them (all transports). A repeated first page could turn into the second. Cancelled requests.
+- `diff` ignores `requestState`, which is new every time. `inspect` understands sessions without a handshake.
+- Cassette format 0.4; older cassettes still load.
+- **Library:** `Reply.response` is now optional, and `Reply` has `subscribe` and `sent`. `SseParser` callbacks get the event name and id. `replayHttp` defaults to the recorded path.
+
+
 ## 0.2.3
 **Security (HTTP mode only; see SECURITY.md):**
 - `record --http` can no longer be made to send a request and its credentials to another host (`//other.host/x`).

@@ -26,7 +26,7 @@ $ mcptape diff golden.json latest.json
 1 difference(s).
 ```
 
-- **Drops in where the server was.** mcptape replaces the server command (stdio) or URL (Streamable HTTP, newer and less tested: see [Status](#status-and-roadmap)).
+- **Drops in where the server was.** mcptape replaces the server command (stdio) or URL (HTTP), for every MCP protocol version to 2026-07-28. See [what is tested](#status-and-roadmap).
 - **Redacts secrets by default**, before anything is written to disk.
 - **Replays everything the server sent:** results, errors, progress notifications, and server-initiated requests such as sampling and elicitation.
 - **No runtime dependencies.** Node 22.18+.
@@ -67,6 +67,16 @@ Proxies the client to the real server and passes every message through unchanged
 
 Over HTTP, record and replay refuse requests from web pages outside this machine (by `Origin`, and by `Host` when bound to loopback). Use `--allow-origin` to accept one.
 
+For servers that need a login, mcptape adds the credentials and the client needs none. Values come from the environment or a browser login, never the command line, and are never recorded:
+
+```sh
+mcptape record tape.json --http --upstream https://host/mcp --bearer-env API_TOKEN
+mcptape record tape.json --http --upstream https://host/mcp --header-env X-API-Key=API_KEY
+mcptape record tape.json --http --upstream https://host/mcp --oauth      # token stays in memory
+```
+
+While it runs, programs on your machine can use the server through mcptape with those credentials. It only listens on loopback, only forwards the MCP endpoint, and refuses web pages.
+
 ### `replay`
 
 ```sh
@@ -77,11 +87,13 @@ mcptape replay tape.json --http --port 7333
 | Request | Matched on |
 |---|---|
 | `tools/call`, `resources/read`, `prompts/get`, … | method + params, ignoring key order and `_meta` |
-| `initialize`, `ping`, `*/list` | method only, so a different client name or version still connects |
+| `initialize`, `server/discover`, `ping`, `*/list` | method (and page), so a different client name or version still connects |
 
 - Identical requests are answered in the order they were recorded. After the recordings run out, the last one repeats.
 - A request with no recording gets JSON-RPC error `-32001` describing it, so a test fails loudly and doesn't hang.
 - Server notifications and requests recorded during a call are replayed before its response. Replayed server requests (sampling, elicitation) wait for the client's answer.
+- In the 2026-07-28 protocol, servers ask through `input_required` results instead. The client's answers may differ from the recorded ones. `subscriptions/listen` streams replay each change after the call that came before it.
+- A request is only answered from a recording of the same protocol era (2026-07-28 or earlier).
 - `--strict` exits 3 if any request had no recording or any recorded call was never made. Use it to catch an agent that silently skipped a step.
 - `--realtime` waits each response's recorded latency, for testing timeouts and spinners.
 
@@ -182,8 +194,22 @@ These tools fit together. Use MCPSpec or the Inspector to check that your server
 
 ## Status and roadmap
 
-- **stdio:** tested in CI against the official MCP reference server.
-- **Streamable HTTP:** tested in CI against small local servers only. Not yet tested against a remote server, and not supported yet: the GET stream on replay, reconnecting with `Last-Event-ID`, OAuth, and the 2026-07-28 protocol revision. **Use 0.2.3 or later**: earlier versions have [security bugs](SECURITY.md) in HTTP mode.
+CI runs the official MCP client against the official reference server, directly, through `record` and against `replay`, and requires the same transcript from all three ([matrix](examples/server-everything/matrix.mjs)):
+
+| | 2025-era protocol | 2026-07-28 |
+|---|---|---|
+| stdio (`record`, `replay`, `auto`) | CI | CI |
+| Streamable HTTP | CI, and by hand with 9 public servers | CI, and by hand with 5 of those |
+| HTTP+SSE (2024-11-05, deprecated) | CI | n/a |
+
+Credentials for remote servers (fixed tokens, OAuth) are tested against a mock authorization server only, not yet with a real login.
+
+Known limits:
+- OAuth needs dynamic client registration, or a client id you register (`--oauth-client-id`). Client ID Metadata Documents aren't supported.
+- Over HTTP, a request the recorded client cancelled replays as "no recording". (Over stdio, cancellation is replayed.)
+- A stream that stays silent for 5 minutes while recording is cut, and the client has to reconnect.
+- The Tasks extension has no tests.
+- **Use 0.2.3 or later**: earlier versions have [security bugs](SECURITY.md) in HTTP mode.
 
 See [ROADMAP.md](ROADMAP.md).
 

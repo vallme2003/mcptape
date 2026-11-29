@@ -1,4 +1,4 @@
-import { interactions, type Cassette } from "./cassette.ts";
+import { declaredVersion, interactions, metaOf, SERVER_INFO, type Cassette } from "./cassette.ts";
 
 export interface MethodStats {
   method: string;
@@ -51,6 +51,11 @@ export function summarize(cassette: Cassette): Summary {
     if (!isReq) notifications[`${dir === "c2s" ? "client" : "server"}: ${msg.method}`] = (notifications[`${dir === "c2s" ? "client" : "server"}: ${msg.method}`] ?? 0) + 1;
   }
 
+  const discovered = its.find((i) => i.method === "server/discover")?.response.result;
+  const declared = its.map((i) => declaredVersion(i.params)).findLast((v) => v !== undefined);
+  const modernInfo = [discovered, ...its.map((i) => i.response.result)].map((r) => metaOf(r)[SERVER_INFO]).find((x) => x) as
+    | { name?: string; version?: string }
+    | undefined;
   const init = its.find((i) => i.method === "initialize")?.response.result as
     | { serverInfo?: { name?: string; version?: string }; protocolVersion?: string }
     | undefined;
@@ -61,8 +66,8 @@ export function summarize(cassette: Cassette): Summary {
     server: cassette.server.url ?? (cassette.server.command ?? []).join(" "),
     messages: cassette.events.length,
     durationMs: cassette.events.at(-1)?.t ?? 0,
-    serverInfo: init?.serverInfo,
-    protocolVersion: init?.protocolVersion,
+    serverInfo: init?.serverInfo ?? modernInfo,
+    protocolVersion: init?.protocolVersion ?? declared,
     methods: [...byMethod].map(([method, { lat, errors }]) => ({
       method,
       count: lat.length,

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import type { RedactionConfig } from "./redact.ts";
 
-export const FORMAT_VERSION = "0.3";
+export const FORMAT_VERSION = "0.4";
 
 export type Direction = "c2s" | "s2c";
 
@@ -22,13 +22,15 @@ export interface TapeEvent {
   dir: Direction;
   /** HTTP exchange this message belongs to; ids are only unique within one client. */
   ch?: number;
+  /** HTTP status, when it was not 2xx. */
+  status?: number;
   msg: JsonRpcMessage;
 }
 
 export interface Cassette {
   mcptape: string;
   recordedAt: string;
-  transport?: "stdio" | "http";
+  transport?: "stdio" | "http" | "sse";
   server: { command?: string[]; url?: string };
   redaction?: RedactionConfig;
   events: TapeEvent[];
@@ -39,11 +41,45 @@ export interface Interaction {
   method: string;
   params: unknown;
   response: Pick<JsonRpcMessage, "result" | "error">;
+  /** HTTP status of the response, when it was not 2xx. */
+  status?: number;
   latencyMs: number;
   /** Server-to-client messages sent while this request was outstanding (progress, sampling, logging). */
   during: JsonRpcMessage[];
   /** Server-to-client messages sent after the response and before the next client request. */
   after: JsonRpcMessage[];
+}
+
+/** A `subscriptions/listen` request, which stays open instead of being answered. */
+export interface Subscription {
+  id: JsonRpcId;
+  params: unknown;
+  /** In recorded order. `after` is the request each one followed, if that came after the subscription opened. */
+  events: { msg: JsonRpcMessage; after?: Interaction }[];
+}
+
+export interface Timeline {
+  /** Answered requests. */
+  interactions: Interaction[];
+  subscriptions: Subscription[];
+  /** Requests the client cancelled, and that got no answer. */
+  cancelled: Interaction[];
+}
+
+const META = "io.modelcontextprotocol/";
+export const PROTOCOL_VERSION = META + "protocolVersion";
+export const SUBSCRIPTION_ID = META + "subscriptionId";
+export const SERVER_INFO = META + "serverInfo";
+
+export function metaOf(value: unknown): Record<string, unknown> {
+  const meta = (value as { _meta?: unknown } | undefined | null)?._meta;
+  return meta && typeof meta === "object" ? (meta as Record<string, unknown>) : {};
+}
+
+/** The version a request declares for itself (2026-07-28 and later), or undefined for handshake-era requests. */
+export function declaredVersion(params: unknown): string | undefined {
+  const v = metaOf(params)[PROTOCOL_VERSION];
+  return typeof v === "string" ? v : undefined;
 }
 
 export async function readCassette(path: string): Promise<Cassette> {
@@ -75,24 +111,43 @@ export async function writeCassette(path: string, cassette: Cassette): Promise<v
 const isRequest = (m: JsonRpcMessage) => !!m.method && m.id !== undefined && m.id !== null;
 const isResponse = (m: JsonRpcMessage) => !m.method && m.id !== undefined;
 
-/**
- * Pair each client request with the server response carrying its id, and
- * attach the other server messages to the request they belong to: the most
- * recently started request still outstanding, or failing that the last
- * completed one. Requests the session ended before answering are dropped.
- * Events tagged with an HTTP exchange (`ch`) are paired within it first, since
- * separate clients may use the same ids at the same time.
- */
+/** The answered requests of a recording, in the order they were sent. See {@link timeline}. */
 export function interactions(cassette: Cassette): Interaction[] {
-  type Open = Interaction & { t: number; ch?: number; done: boolean };
-  const pending: Open[] = [];
+  return timeline(cassette).interactions;
+}
+
+/**
+ * Derive what happened from the event log. Each client request is paired with
+ * the server response carrying its id. Every other server message belongs to:
+ * the subscription it names; the request whose progress token it carries; or
+ * else the most recently started request still outstanding, failing that the
+ * last completed one. Events tagged with an HTTP exchange (`ch`) look within
+ * it first, since separate clients may use the same ids at the same time.
+ */
+export function timeline(cassette: Cassette): Timeline {
+  type Open = Interaction & { t: number; ch?: number; done: boolean; cancelled: boolean };
+  type Sub = { sub: Subscription; ch?: number; since: number; events: { msg: JsonRpcMessage; after?: Open }[] };
   const order: Open[] = [];
+  const pending: Open[] = [];
   const done: Open[] = [];
+  const subs: Sub[] = [];
+  const inExchange = <T extends { ch?: number }>(xs: T[], ch: number | undefined) =>
+    ch === undefined ? [] : xs.filter((x) => x.ch === ch);
 
   for (const ev of cassette.events) {
-    const { msg } = ev;
+    const { msg, ch } = ev;
     if (ev.dir === "c2s") {
+      if (msg.method === "notifications/cancelled") {
+        const id = (msg.params as { requestId?: unknown } | undefined)?.requestId;
+        const it = pending.findLast((p) => p.id === id);
+        if (it) it.cancelled = true;
+      }
       if (!isRequest(msg)) continue;
+      if (msg.method === "subscriptions/listen") {
+        const events: Sub["events"] = [];
+        subs.push({ sub: { id: msg.id!, params: msg.params, events: [] }, ch, since: order.length, events });
+        continue;
+      }
       const it: Open = {
         id: msg.id!,
         method: msg.method!,
@@ -102,40 +157,84 @@ export function interactions(cassette: Cassette): Interaction[] {
         during: [],
         after: [],
         t: ev.t,
-        ch: ev.ch,
+        ch,
         done: false,
+        cancelled: false,
       };
       pending.push(it);
       order.push(it);
       continue;
     }
+
     if (isResponse(msg)) {
+      const own = inExchange(pending, ch);
       const sameId = pending.filter((p) => p.id === msg.id);
-      // Another exchange may carry the answer (a resumed SSE stream), but only if it's unambiguous.
       const it =
-        ev.ch === undefined
+        ch === undefined
           ? sameId.at(-1)
-          : (sameId.find((p) => p.ch === ev.ch) ?? (sameId.length === 1 ? sameId[0] : undefined));
-      if (!it) continue;
+          : (own.find((p) => p.id === msg.id) ??
+            // An error sent before the server could read the request's id.
+            (msg.id === null && msg.error && own.length === 1 ? own[0] : undefined) ??
+            // Another exchange may carry the answer (a resumed SSE stream), but only if it's unambiguous.
+            (sameId.length === 1 ? sameId[0] : undefined));
+      if (!it) {
+        const sub = subscriptionFor(msg.id, ch);
+        sub?.events.push({ msg, after: anchor(sub) });
+        continue;
+      }
       pending.splice(pending.indexOf(it), 1);
       it.response = "error" in msg ? { error: msg.error } : { result: msg.result };
+      if (ev.status !== undefined) it.status = ev.status;
       it.latencyMs = ev.t - it.t;
       it.done = true;
       done.push(it);
       continue;
     }
-    const own = (xs: Open[]) => (ev.ch === undefined ? undefined : xs.filter((x) => x.ch === ev.ch).at(-1));
-    const open = own(pending);
-    const closed = own(done);
+
+    const subId = metaOf(msg.params)[SUBSCRIPTION_ID];
+    const sub = subId === undefined ? undefined : subscriptionFor(subId, ch);
+    if (sub) {
+      sub.events.push({ msg, after: anchor(sub) });
+      continue;
+    }
+    const token = progressTokenOf(msg);
+    const byToken = token === undefined ? [] : pending.filter((p) => metaOf(p.params).progressToken === token);
+    const open = inExchange(byToken, ch).at(-1) ?? byToken.at(-1) ?? inExchange(pending, ch).at(-1);
+    const closed = inExchange(done, ch).at(-1);
     if (open) open.during.push(msg);
     else if (closed) closed.after.push(msg);
     else if (pending.length) pending.at(-1)!.during.push(msg);
     else done.at(-1)?.after.push(msg);
   }
 
-  return order
-    .filter((it) => it.done)
-    .map(({ t: _t, ch: _c, done: _d, ...it }) => it);
+  function subscriptionFor(id: unknown, ch: number | undefined): Sub | undefined {
+    const same = subs.filter((x) => x.sub.id === id);
+    return inExchange(same, ch).at(-1) ?? same.at(-1);
+  }
+  function anchor(sub: Sub): Open | undefined {
+    const it = pending.at(-1) ?? done.at(-1);
+    return it && order.indexOf(it) >= sub.since ? it : undefined;
+  }
+
+  const clean = new Map<Open, Interaction>();
+  for (const o of order) {
+    const { t: _t, ch: _c, done: _d, cancelled: _x, ...it } = o;
+    clean.set(o, it);
+  }
+  return {
+    interactions: order.filter((o) => o.done).map((o) => clean.get(o)!),
+    cancelled: order.filter((o) => !o.done && o.cancelled).map((o) => clean.get(o)!),
+    subscriptions: subs.map(({ sub, events }) => ({
+      ...sub,
+      events: events.map(({ msg, after }) => ({ msg, ...(after?.done ? { after: clean.get(after)! } : {}) })),
+    })),
+  };
+}
+
+export function progressTokenOf(msg: JsonRpcMessage): unknown {
+  return msg.method === "notifications/progress"
+    ? (msg.params as { progressToken?: unknown } | undefined)?.progressToken
+    : undefined;
 }
 
 /** Stable JSON: object keys sorted, `_meta` dropped (it carries per-run tokens). */

@@ -1,5 +1,8 @@
-import { FORMAT_VERSION, writeCassette, type Cassette, type Direction, type JsonRpcMessage } from "./cassette.ts";
+import { FORMAT_VERSION, writeCassette, type Cassette, type Direction, type JsonRpcMessage, type TapeEvent } from "./cassette.ts";
 import { Redactor, type RedactionConfig } from "./redact.ts";
+
+/** Where an HTTP message was seen. */
+export type At = Pick<TapeEvent, "ch" | "status">;
 
 /** Accumulates a cassette, redacting each message as it is logged. */
 export class Recorder {
@@ -10,7 +13,7 @@ export class Recorder {
   /** `env` is where `--redact-env` values are looked up: the server's environment. */
   constructor(
     server: Cassette["server"],
-    transport: "stdio" | "http",
+    transport: NonNullable<Cassette["transport"]>,
     redaction?: RedactionConfig,
     env: NodeJS.ProcessEnv = process.env,
   ) {
@@ -26,7 +29,7 @@ export class Recorder {
   }
 
   /** Log one line of wire text, which may hold a single message or a JSON-RPC batch. */
-  line(dir: Direction, text: string, ch?: number): void {
+  line(dir: Direction, text: string, at: At = {}): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -34,14 +37,14 @@ export class Recorder {
       process.stderr.write(`mcptape: skipped non-JSON ${dir} line: ${text.slice(0, 120)}\n`);
       return;
     }
-    for (const msg of Array.isArray(parsed) ? parsed : [parsed]) this.message(dir, msg as JsonRpcMessage, ch);
+    for (const msg of Array.isArray(parsed) ? parsed : [parsed]) this.message(dir, msg as JsonRpcMessage, at);
   }
 
-  message(dir: Direction, msg: JsonRpcMessage, ch?: number): void {
+  message(dir: Direction, msg: JsonRpcMessage, at: At = {}): void {
     this.cassette.events.push({
       t: Date.now() - this.started,
       dir,
-      ...(ch === undefined ? {} : { ch }),
+      ...at,
       msg: this.redactor.value(msg),
     });
   }

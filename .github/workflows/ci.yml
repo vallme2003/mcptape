@@ -34,3 +34,5 @@ jobs:
         working-directory: examples/server-everything
       - run: npm test
         working-directory: examples/server-everything
+      - run: npm run matrix
+        working-directory: examples/server-everything

@@ -1,4 +1,4 @@
-# mcptape cassette format, v0.3
+# mcptape cassette format, v0.4
 
 **Status:** draft. A breaking change bumps the major version, and readers refuse a major version they don't know. Minor versions only add optional fields.
 
@@ -6,7 +6,7 @@ A cassette is one UTF-8 JSON document:
 
 ```json
 {
-  "mcptape": "0.3",
+  "mcptape": "0.4",
   "recordedAt": "2026-11-27T21:30:00.000Z",
   "transport": "stdio",
   "server": { "command": ["node", "server.mjs"] },
@@ -22,18 +22,19 @@ A cassette is one UTF-8 JSON document:
 |---|---|---|
 | `mcptape` | yes | Format version, `MAJOR.MINOR`. |
 | `recordedAt` | yes | ISO 8601 time the recording started. |
-| `transport` | no | `stdio` (default) or `http`. |
+| `transport` | no | `stdio` (default), `http` (Streamable HTTP) or `sse` (the older HTTP+SSE). |
 | `server` | yes | `command` (argv) for stdio, `url` for HTTP. Informational only. |
 | `redaction` | no | The rules applied at record time. Present means the events are redacted. |
 | `events[]` | yes | Every JSON-RPC message, in the order the recorder saw it. |
 | `events[].t` | yes | Milliseconds since `recordedAt`. |
 | `events[].dir` | yes | `c2s` (client to server) or `s2c` (server to client). |
-| `events[].ch` | no | HTTP only: number of the HTTP exchange (one request and its response or stream) that carried the message. |
+| `events[].ch` | no | HTTP only: number of the HTTP exchange (one request and its response or stream) that carried the message. A resumed stream continues its exchange. With HTTP+SSE, a stream and the messages posted to its endpoint are one exchange. |
+| `events[].status` | no | HTTP status of the response that carried the message, when it was not 2xx. |
 | `events[].msg` | yes | The JSON-RPC message, after redaction. JSON-RPC batches are split into one event per message. |
 
 The event log is lossless on purpose. Interactions, matching and diffs are derived from it, so tools can change those rules without re-recording.
 
-Over HTTP, the bodies of every POST, every JSON response and every SSE `data:` payload are recorded. HTTP headers are never recorded.
+Over HTTP, the bodies of every POST, every JSON response and every SSE `data:` payload are recorded. HTTP headers are never recorded. Events a server resends after a reconnect are recorded once. A `server/discover` probe made by a short-lived separate server process is placed at the start of the session that follows.
 
 ## Redaction
 
@@ -46,8 +47,11 @@ A replayer **must** apply the same redaction to incoming requests before matchin
 ## Derived: interactions
 
 - An **interaction** pairs a `c2s` message that has a `method` and a non-null `id` with the first later `s2c` message that has the same `id` and no `method`. When events have `ch`, the pair must share it. If no request in that exchange matches, the response pairs with a request from another exchange only when exactly one outstanding request has that `id`.
-- Any other `s2c` message (a notification, or a server-initiated request) belongs to the most recently started request still outstanding (in the same `ch`, when there is one there). If no request is outstanding, it belongs to the last completed interaction as an "after" message.
+- Any other `s2c` message (a notification, or a server-initiated request) belongs to the `subscriptions/listen` request named by its `io.modelcontextprotocol/subscriptionId`; or the request whose `progressToken` it carries; or else the most recently started request still outstanding (in the same `ch`, when there is one there). If no request is outstanding, it belongs to the last completed interaction as an "after" message.
+- A `subscriptions/listen` request is a subscription, not an interaction. Each of its messages is anchored to the latest request sent since the subscription opened.
 - A request that never got a response is not an interaction.
+
+A request matches a recorded one of the same era (whether it declares `io.modelcontextprotocol/protocolVersion` in `_meta`), with the same method and the same canonical params. `inputResponses` are compared by name only.
 
 ## Derived: canonical form
 
@@ -55,6 +59,7 @@ Used for matching and diffs: JSON with object keys sorted by code point, and eve
 
 ## Changes
 
+- **0.4:** added `events[].status` and the `sse` transport; subscriptions.
 - **0.3:** added `events[].ch`. `server.url` no longer includes the query or userinfo.
 - **0.2:** added `transport`, `server.url` and `redaction`. Batches are split into events.
 - **0.1:** initial draft.

@@ -1,9 +1,8 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Readable, Writable } from "node:stream";
 import { Answers } from "./answers.ts";
 import type { Cassette, JsonRpcMessage } from "./cassette.ts";
 import { onLines } from "./lines.ts";
-import { isServerRequest, ReplaySession, type ReplayReport, type SessionOptions } from "./session.ts";
+import { play, ReplaySession, type ReplayReport, type SessionOptions } from "./session.ts";
 
 export { NO_RECORDING } from "./session.ts";
 
@@ -23,22 +22,20 @@ export function replay(cassette: Cassette, opts: ReplayOptions = {}): Promise<Re
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
   const session = new ReplaySession(cassette, opts);
-  const send = (msg: JsonRpcMessage) => output.write(JSON.stringify(msg) + "\n");
-
   const answers = new Answers(opts.serverRequestTimeoutMs);
+  const subscriptions = new Map<unknown, () => void>();
+  const send = (msg: JsonRpcMessage) => void output.write(JSON.stringify(msg) + "\n");
 
   let queue = Promise.resolve();
   const handle = async (msg: JsonRpcMessage) => {
+    if (msg.method === "notifications/cancelled") {
+      subscriptions.get((msg.params as { requestId?: unknown } | undefined)?.requestId)?.();
+      return;
+    }
     const reply = session.handle(msg);
     if (!reply) return;
-    for (const m of reply.before) {
-      const done = isServerRequest(m) ? answers.expect(String(m.id)) : undefined;
-      send(m);
-      await done;
-    }
-    if (reply.delayMs) await sleep(reply.delayMs);
-    send(reply.response);
-    reply.after.forEach(send);
+    if (reply.subscribe) subscriptions.set(msg.id, reply.subscribe(send));
+    else await play(reply, send, (id) => answers.expect(id));
   };
 
   onLines(input, (line) => {
