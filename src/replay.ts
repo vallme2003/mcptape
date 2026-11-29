@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Readable, Writable } from "node:stream";
+import { Answers } from "./answers.ts";
 import type { Cassette, JsonRpcMessage } from "./cassette.ts";
 import { onLines } from "./lines.ts";
 import { isServerRequest, ReplaySession, type ReplayReport, type SessionOptions } from "./session.ts";
@@ -21,31 +22,17 @@ export interface ReplayOptions extends SessionOptions {
 export function replay(cassette: Cassette, opts: ReplayOptions = {}): Promise<ReplayReport> {
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
-  const timeoutMs = opts.serverRequestTimeoutMs ?? 30_000;
   const session = new ReplaySession(cassette, opts);
   const send = (msg: JsonRpcMessage) => output.write(JSON.stringify(msg) + "\n");
 
-  const waiting = new Map<string, () => void>();
-  const answered = (id: string) =>
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        waiting.delete(id);
-        process.stderr.write(`mcptape: client did not answer server request ${id} within ${timeoutMs} ms\n`);
-        resolve();
-      }, timeoutMs);
-      waiting.set(id, () => {
-        clearTimeout(timer);
-        waiting.delete(id);
-        resolve();
-      });
-    });
+  const answers = new Answers(opts.serverRequestTimeoutMs);
 
   let queue = Promise.resolve();
   const handle = async (msg: JsonRpcMessage) => {
     const reply = session.handle(msg);
     if (!reply) return;
     for (const m of reply.before) {
-      const done = isServerRequest(m) ? answered(String(m.id)) : undefined;
+      const done = isServerRequest(m) ? answers.expect(String(m.id)) : undefined;
       send(m);
       await done;
     }
@@ -65,16 +52,14 @@ export function replay(cassette: Cassette, opts: ReplayOptions = {}): Promise<Re
     }
     for (const msg of msgs) {
       // A client's answer to a replayed server request must not wait behind the queue it unblocks.
-      if (!msg.method && msg.id !== undefined && waiting.has(String(msg.id))) {
-        waiting.get(String(msg.id))!();
-        continue;
-      }
+      if (!msg.method && answers.settle(msg.id)) continue;
       queue = queue.then(() => handle(msg));
     }
   });
 
   return new Promise((resolve) =>
     input.on("end", async () => {
+      answers.close();
       await queue;
       resolve(session.report());
     }),

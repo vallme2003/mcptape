@@ -26,7 +26,7 @@ $ mcptape diff golden.json latest.json
 1 difference(s).
 ```
 
-- **Works with any MCP client.** mcptape is a drop-in replacement for the server command or URL.
+- **Drops in where the server was.** mcptape replaces the server command (stdio) or URL (Streamable HTTP, newer and less tested: see [Status](#status-and-roadmap)).
 - **Redacts secrets by default**, before anything is written to disk.
 - **Replays everything the server sent:** results, errors, progress notifications, and server-initiated requests such as sampling and elicitation.
 - **No runtime dependencies.** Node 22.18+.
@@ -63,7 +63,9 @@ mcptape record tape.json -- <server command...>                      # stdio
 mcptape record tape.json --http --upstream https://host/mcp --port 7333   # Streamable HTTP
 ```
 
-Proxies the client to the real server and passes every message through unchanged. Over HTTP, point the client at the printed URL and press Ctrl-C to save. Request headers are forwarded to the server but never recorded.
+Proxies the client to the real server and passes every message through unchanged. Over HTTP, point the client at the printed URL and press Ctrl-C to save. HTTP headers are forwarded but never recorded.
+
+Over HTTP, record and replay refuse requests from web pages outside this machine (by `Origin`, and by `Host` when bound to loopback). Use `--allow-origin` to accept one.
 
 ### `replay`
 
@@ -180,7 +182,10 @@ These tools fit together. Use MCPSpec or the Inspector to check that your server
 
 ## Status and roadmap
 
-v0.2 covers stdio, Streamable HTTP, redaction, server-initiated requests and CI. See [ROADMAP.md](ROADMAP.md).
+- **stdio:** tested in CI against the official MCP reference server.
+- **Streamable HTTP:** tested in CI against small local servers only. Not yet tested against a remote server, and not supported yet: the GET stream on replay, reconnecting with `Last-Event-ID`, OAuth, and the 2026-07-28 protocol revision. **Use 0.2.3 or later**: earlier versions have [security bugs](SECURITY.md) in HTTP mode.
+
+See [ROADMAP.md](ROADMAP.md).
 
 ## License
 

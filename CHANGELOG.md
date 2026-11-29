@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3
+**Security (HTTP mode only; see SECURITY.md):**
+- `record --http` can no longer be made to send a request and its credentials to another host (`//other.host/x`).
+- `record --http` and `replay --http` refuse foreign `Origin` headers, and foreign `Host` headers when bound to loopback. New `--allow-origin`.
+
+**HTTP fixes:**
+- Compressed responses no longer break the client.
+- Clients using the same request id at the same time are recorded separately (cassette format 0.3 adds `events[].ch`).
+- Multi-byte characters and CRLFs split across chunks are handled correctly.
+- Replay waits for the client's answer to sampling and elicitation, as it already did over stdio.
+- A client disconnect ends the upstream request. Response headers are sent immediately. All `Set-Cookie` headers are passed on.
+- The recorded server URL leaves out the query and userinfo.
+
+**Docs:** corrected claims about HTTP support that went further than the testing did.
+
 ## 0.2.2
 - `diff`: a call whose arguments changed is reported as one change (`~ get-sum arguments changed`, with before and after), not as a removal plus an addition. The result is shown too if it changed. `--json` marks these with `"argsChanged": true`.
 - New example, `examples/server-everything`: record, replay and diff against the official MCP reference server. It runs in CI on macOS, Linux and Windows.

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import type { RedactionConfig } from "./redact.ts";
 
-export const FORMAT_VERSION = "0.2";
+export const FORMAT_VERSION = "0.3";
 
 export type Direction = "c2s" | "s2c";
 
@@ -20,6 +20,8 @@ export interface TapeEvent {
   /** Milliseconds since recording started. */
   t: number;
   dir: Direction;
+  /** HTTP exchange this message belongs to; ids are only unique within one client. */
+  ch?: number;
   msg: JsonRpcMessage;
 }
 
@@ -78,12 +80,14 @@ const isResponse = (m: JsonRpcMessage) => !m.method && m.id !== undefined;
  * attach the other server messages to the request they belong to: the most
  * recently started request still outstanding, or failing that the last
  * completed one. Requests the session ended before answering are dropped.
+ * Events tagged with an HTTP exchange (`ch`) are paired within it first, since
+ * separate clients may use the same ids at the same time.
  */
 export function interactions(cassette: Cassette): Interaction[] {
-  type Open = Interaction & { t: number; done: boolean };
-  const pending = new Map<string, Open>();
+  type Open = Interaction & { t: number; ch?: number; done: boolean };
+  const pending: Open[] = [];
   const order: Open[] = [];
-  let lastDone: Interaction | undefined;
+  const done: Open[] = [];
 
   for (const ev of cassette.events) {
     const { msg } = ev;
@@ -98,30 +102,40 @@ export function interactions(cassette: Cassette): Interaction[] {
         during: [],
         after: [],
         t: ev.t,
+        ch: ev.ch,
         done: false,
       };
-      pending.set(JSON.stringify(msg.id), it);
+      pending.push(it);
       order.push(it);
       continue;
     }
     if (isResponse(msg)) {
-      const it = pending.get(JSON.stringify(msg.id));
+      const sameId = pending.filter((p) => p.id === msg.id);
+      // Another exchange may carry the answer (a resumed SSE stream), but only if it's unambiguous.
+      const it =
+        ev.ch === undefined
+          ? sameId.at(-1)
+          : (sameId.find((p) => p.ch === ev.ch) ?? (sameId.length === 1 ? sameId[0] : undefined));
       if (!it) continue;
-      pending.delete(JSON.stringify(msg.id));
+      pending.splice(pending.indexOf(it), 1);
       it.response = "error" in msg ? { error: msg.error } : { result: msg.result };
       it.latencyMs = ev.t - it.t;
       it.done = true;
-      lastDone = it;
+      done.push(it);
       continue;
     }
-    const open = [...pending.values()].at(-1);
+    const own = (xs: Open[]) => (ev.ch === undefined ? undefined : xs.filter((x) => x.ch === ev.ch).at(-1));
+    const open = own(pending);
+    const closed = own(done);
     if (open) open.during.push(msg);
-    else lastDone?.after.push(msg);
+    else if (closed) closed.after.push(msg);
+    else if (pending.length) pending.at(-1)!.during.push(msg);
+    else done.at(-1)?.after.push(msg);
   }
 
   return order
     .filter((it) => it.done)
-    .map(({ t: _t, done: _d, ...it }) => it);
+    .map(({ t: _t, ch: _c, done: _d, ...it }) => it);
 }
 
 /** Stable JSON: object keys sorted, `_meta` dropped (it carries per-run tokens). */

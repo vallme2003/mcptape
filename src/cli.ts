@@ -11,7 +11,7 @@ import { customRule, defaultConfig, Redactor, type RedactionConfig } from "./red
 import { replay } from "./replay.ts";
 import { formatReport, type ReplayReport } from "./session.ts";
 
-const VERSION = "0.2.2";
+const VERSION = "0.2.3";
 
 const USAGE = `mcptape ${VERSION}: record and replay MCP sessions
 
@@ -43,6 +43,9 @@ Redaction (record, auto, redact). Built-in secret patterns are on by default:
   --redact-key <key>     also redact string values under this object key (repeatable)
   --no-redact            turn all redaction off
 
+HTTP:
+  --allow-origin <origin>  accept this browser origin (repeatable; loopback origins are always accepted)
+
 Replay:
   --strict               exit 3 if any request had no recording or any recording went unused
   --realtime             wait each response's recorded latency
@@ -63,6 +66,7 @@ const httpOptions = {
   port: { type: "string" },
   host: { type: "string" },
   path: { type: "string" },
+  "allow-origin": { type: "string", multiple: true },
 } as const;
 
 const replayOptions = {
@@ -126,7 +130,7 @@ async function cmdRecord(args: string[]): Promise<number> {
   const redaction = redactionFrom(v);
   if (v.http) {
     if (!v.upstream) throw new UsageError("--http needs --upstream <url>");
-    const h = await recordHttp({ cassettePath, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction });
+    const h = await recordHttp({ cassettePath, upstream: v.upstream as string, port: port(v.port), host: v.host as string, redaction, allowedOrigins: v["allow-origin"] as string[] });
     process.stderr.write(`mcptape: recording ${v.upstream} — point your client at ${h.url} (Ctrl-C to save)\n`);
     await untilSignal();
     await h.close();
@@ -142,7 +146,7 @@ async function cmdReplay(args: string[]): Promise<number> {
   const cassette = await readCassette(one(positionals, "cassette path"));
   const opts = { realtime: !!v.realtime };
   if (v.http) {
-    const h = await replayHttp(cassette, { ...opts, port: port(v.port), host: v.host as string, path: v.path as string });
+    const h = await replayHttp(cassette, { ...opts, port: port(v.port), host: v.host as string, path: v.path as string, allowedOrigins: v["allow-origin"] as string[] });
     process.stderr.write(`mcptape: replaying on ${h.url} (Ctrl-C to stop)\n`);
     await untilSignal();
     await h.close();

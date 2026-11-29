@@ -26,7 +26,7 @@ export class Recorder {
   }
 
   /** Log one line of wire text, which may hold a single message or a JSON-RPC batch. */
-  line(dir: Direction, text: string): void {
+  line(dir: Direction, text: string, ch?: number): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -34,11 +34,16 @@ export class Recorder {
       process.stderr.write(`mcptape: skipped non-JSON ${dir} line: ${text.slice(0, 120)}\n`);
       return;
     }
-    for (const msg of Array.isArray(parsed) ? parsed : [parsed]) this.message(dir, msg as JsonRpcMessage);
+    for (const msg of Array.isArray(parsed) ? parsed : [parsed]) this.message(dir, msg as JsonRpcMessage, ch);
   }
 
-  message(dir: Direction, msg: JsonRpcMessage): void {
-    this.cassette.events.push({ t: Date.now() - this.started, dir, msg: this.redactor.value(msg) });
+  message(dir: Direction, msg: JsonRpcMessage, ch?: number): void {
+    this.cassette.events.push({
+      t: Date.now() - this.started,
+      dir,
+      ...(ch === undefined ? {} : { ch }),
+      msg: this.redactor.value(msg),
+    });
   }
 
   save(path: string): Promise<void> {
