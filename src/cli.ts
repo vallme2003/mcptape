@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
-import { readCassette, writeCassette } from "./cassette.ts";
+import { readCassette, writeCassette, type Cassette } from "./cassette.ts";
 import { diffCassettes, formatChanges, formatMarkdown } from "./diff.ts";
 import { OAuth } from "./oauth.ts";
 import { recordHttp, replayHttp, type Credentials } from "./http.ts";
 import { formatSummary, summarize } from "./inspect.ts";
 import { record } from "./record.ts";
 import { customRule, defaultConfig, redactServer, Redactor, type RedactionConfig } from "./redact.ts";
-import { replay } from "./replay.ts";
-import { formatReport, type ReplayReport } from "./session.ts";
+import { replaySession } from "./replay.ts";
+import { formatReport, isClean, type ReplayReport } from "./session.ts";
 
-const VERSION = "0.3.1";
+const VERSION = "0.3.2";
 
 const USAGE = `mcptape ${VERSION}: record and replay MCP sessions
 
@@ -56,7 +57,9 @@ HTTP:
   --allow-origin <origin>  accept this browser origin (repeatable; loopback origins are always accepted)
 
 Replay:
-  --strict               exit 3 if any request had no recording or any recording went unused
+  --strict               exit 3 if any request had no recording or was unverified, or any recording went unused
+  --report <file>        write the result there as JSON (agents tend to hide what their servers print)
+  --accept-redacted <label>  don't report this kind of redacted value as unverified, e.g. key:password, or all (repeatable)
   --realtime             wait each response's recorded latency
 `;
 
@@ -91,6 +94,8 @@ const credentialOptions = {
 const replayOptions = {
   strict: { type: "boolean" },
   realtime: { type: "boolean" },
+  report: { type: "string" },
+  "accept-redacted": { type: "string", multiple: true },
 } as const;
 
 function parse(
@@ -138,10 +143,34 @@ function untilSignal(): Promise<void> {
   });
 }
 
-function finishReplay(report: ReplayReport, strict: boolean): number {
-  const dirty = report.unmatched.length > 0 || report.unused.length > 0;
-  if (strict || report.unmatched.length) process.stderr.write(formatReport(report));
-  return strict && dirty ? 3 : 0;
+async function finishReplay(report: ReplayReport, v: Record<string, unknown>, probeOnly = false): Promise<number> {
+  const ok = isClean(report);
+  if (v.strict || report.unmatched.length || report.unverified.length) process.stderr.write(formatReport(report));
+  // Clients may start a second copy just to probe. Its report would hide the real one.
+  if (v.report && !probeOnly) await writeFile(v.report as string, JSON.stringify({ ok, ...report }, null, 2) + "\n");
+  return v.strict && !ok ? 3 : 0;
+}
+
+/** A report left by an earlier run must not pass for this one's. */
+async function clearReport(v: Record<string, unknown>): Promise<void> {
+  if (v.report) await rm(v.report as string, { force: true });
+}
+
+async function replayStdio(cassette: Cassette, v: Record<string, unknown>): Promise<number> {
+  const stop = new AbortController();
+  for (const s of ["SIGINT", "SIGTERM"] as const) process.once(s, () => stop.abort());
+  const session = await replaySession(cassette, { realtime: !!v.realtime, acceptRedacted: v["accept-redacted"] as string[], signal: stop.signal });
+  return finishReplay(session.report(), v, session.probeOnly);
+}
+
+/** Redacted variables that this run would need in order to match. */
+function warnUnset(cassette: Cassette): void {
+  const sent = JSON.stringify(cassette.events.filter((e) => e.dir === "c2s"));
+  for (const name of cassette.redaction?.env ?? []) {
+    if (!process.env[name] && sent.includes(`[REDACTED:env:${name}]`)) {
+      process.stderr.write(`mcptape: ${name} is not set, so requests that carry it won't match. Any value works, as long as the agent uses the same one.\n`);
+    }
+  }
 }
 
 function secret(name: unknown, flag: string): string {
@@ -206,15 +235,17 @@ async function cmdRecord(args: string[]): Promise<number> {
 async function cmdReplay(args: string[]): Promise<number> {
   const { values: v, positionals } = parse(args, { ...replayOptions, ...httpOptions });
   const cassette = await readCassette(one(positionals, "cassette path"));
-  const opts = { realtime: !!v.realtime };
+  const opts = { realtime: !!v.realtime, acceptRedacted: v["accept-redacted"] as string[] };
+  await clearReport(v);
+  warnUnset(cassette);
   if (v.http) {
     const h = await replayHttp(cassette, { ...opts, port: port(v.port), host: v.host as string, path: v.path as string, allowedOrigins: v["allow-origin"] as string[] });
     process.stderr.write(`mcptape: replaying on ${h.url} (Ctrl-C to stop)\n`);
     await untilSignal();
     await h.close();
-    return finishReplay(h.report(), !!v.strict);
+    return finishReplay(h.report(), v);
   }
-  return finishReplay(await replay(cassette, opts), !!v.strict);
+  return replayStdio(cassette, v);
 }
 
 async function cmdAuto(args: string[]): Promise<number> {
@@ -224,7 +255,10 @@ async function cmdAuto(args: string[]): Promise<number> {
   if (!["auto", "record", "replay"].includes(mode)) throw new UsageError(`MCPTAPE_MODE must be auto, record or replay, got ${mode}`);
   const replaying = mode === "replay" || (mode === "auto" && existsSync(cassettePath));
   if (replaying) {
-    return finishReplay(await replay(await readCassette(cassettePath), { realtime: !!v.realtime }), !!v.strict);
+    const cassette = await readCassette(cassettePath);
+    await clearReport(v);
+    warnUnset(cassette);
+    return replayStdio(cassette, v);
   }
   if (command.length === 0) throw new UsageError(`no cassette at ${cassettePath} and no server command after -- to record one`);
   process.stderr.write(`mcptape: recording ${cassettePath}\n`);
@@ -275,6 +309,7 @@ async function cmdRedact(args: string[]): Promise<number> {
         env: [...new Set([...cassette.redaction.env, ...cfg.env])],
         keys: [...new Set([...cassette.redaction.keys, ...cfg.keys])],
         keysInText: true,
+        envFirst: cassette.redaction.envFirst,
       }
     : cfg;
   const r = new Redactor(merged);

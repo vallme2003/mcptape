@@ -1,6 +1,6 @@
 {
   "name": "@mcptape/cli",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Record and replay MCP stdio sessions for deterministic agent tests",
   "directories": {
     "test": "test"

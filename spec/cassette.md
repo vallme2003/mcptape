@@ -1,4 +1,4 @@
-# mcptape cassette format, v0.5
+# mcptape cassette format, v0.6
 
 **Status:** draft. A breaking change bumps the major version, and readers refuse a major version they don't know. Minor versions only add optional fields.
 
@@ -6,11 +6,11 @@ A cassette is one UTF-8 JSON document:
 
 ```json
 {
-  "mcptape": "0.5",
+  "mcptape": "0.6",
   "recordedAt": "2026-11-27T21:30:00.000Z",
   "transport": "stdio",
   "server": { "command": ["node", "server.mjs"] },
-  "redaction": { "rules": [{ "label": "github-token", "pattern": "gh[pousr]_[A-Za-z0-9]{20,}" }], "env": ["API_TOKEN"], "keys": ["password"], "keysInText": true },
+  "redaction": { "rules": [{ "label": "github-token", "pattern": "gh[pousr]_[A-Za-z0-9]{20,}" }], "env": ["API_TOKEN"], "keys": ["password"], "keysInText": true, "envFirst": true },
   "events": [
     { "t": 0,  "dir": "c2s", "msg": { "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} } },
     { "t": 14, "dir": "s2c", "msg": { "jsonrpc": "2.0", "id": 1, "result": {} } }
@@ -40,9 +40,9 @@ Over HTTP, the bodies of every POST, every JSON response and every SSE `data:` p
 
 `redaction.rules[]` holds `{ label, pattern, flags? }`, where `pattern` is an ECMAScript regular expression. `env[]` names environment variables, and their values are redacted as literal strings (values shorter than 6 characters are skipped). `keys[]` lists object keys, compared case-insensitively, whose string values are redacted wherever they appear. When `keysInText` is true, that includes JSON inside strings, at any depth of nesting; the rest of the string is unchanged.
 
-Each match is replaced with `[REDACTED:<label>]`. Env values use the label `env:<NAME>` and keys use `key:<key>`. `server.command` is redacted more strictly, since it is never matched. Keys in text are applied first, then env literals, then rules in order.
+Each match is replaced with `[REDACTED:<label>]`. Env values use the label `env:<NAME>` and keys use `key:<key>`. `server.command` is redacted more strictly, since it is never matched. When `envFirst` is true, env literals are applied first, then keys in text, then rules in order, and a value that equals a named variable keeps the label `env:<NAME>` under a sensitive key too. Otherwise keys in text come first, then env literals, then rules.
 
-A replayer **must** apply the same redaction to incoming requests before matching them, looking env values up in its own environment.
+A replayer **must** apply the same redaction to incoming requests before matching them, looking env values up in its own environment. It **should** report a match as unverified when it depends on a redacted value that is neither a named variable's nor a placeholder the client was given.
 
 ## Derived: interactions
 
@@ -59,6 +59,7 @@ Used for matching and diffs: JSON with object keys sorted by code point, and eve
 
 ## Changes
 
+- **0.6:** added `redaction.envFirst`.
 - **0.5:** added `redaction.keysInText`.
 - **0.4:** added `events[].status` and the `sse` transport; subscriptions.
 - **0.3:** added `events[].ch`. `server.url` no longer includes the query or userinfo.

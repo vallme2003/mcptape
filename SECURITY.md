@@ -13,5 +13,7 @@ Please report vulnerabilities privately through GitHub's **Report a vulnerabilit
 
 Upgrade to 0.2.3. If you recorded over HTTP with real credentials on an earlier version and other software or web pages could reach the port, consider rotating them.
 
+Not a leak, but relevant if you use replay to test how an agent handles credentials: before 0.3.2, a replayed call with a different secret in a redacted field could match the recorded one. See the [changelog](CHANGELOG.md).
+
 ## Cassettes hold sensitive data
 Common secret formats are redacted by default, but redaction can miss things. Cassettes hold tool arguments and results, which can contain credentials, personal data or file contents. Treat cassettes like any other test fixture that might contain secrets: review them before committing.

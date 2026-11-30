@@ -20,4 +20,4 @@ export { record, type RecordOptions } from "./record.ts";
 export { Recorder } from "./recorder.ts";
 export { DEFAULT_KEYS, DEFAULT_RULES, defaultConfig, PII_KEYS, PII_RULES, Redactor, type RedactionConfig, type RedactionRule } from "./redact.ts";
 export { replay, type ReplayOptions } from "./replay.ts";
-export { formatReport, NO_RECORDING, ReplaySession, type Reply, type ReplayReport } from "./session.ts";
+export { formatReport, isClean, NO_RECORDING, ReplaySession, type Reply, type ReplayReport } from "./session.ts";

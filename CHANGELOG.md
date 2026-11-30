@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2
+- **Replay now reports matches it can't verify.** When a request matched only because a secret in it is redacted, replay couldn't tell the recorded value from a different one, so in 0.2.0 to 0.3.1 `--strict` could pass for an agent that sent the wrong credential. Such calls are now listed as unverified, and `--strict` fails. Record with `--redact-env <NAME>` to have the value checked, or use `--accept-redacted <label>` to allow it. Thanks to the reader whose question led to this.
+- `--redact-env` values are recognized under sensitive keys (`password` and so on) too, so they can be checked there.
+- `replay --report <file>` and `auto --report <file>` write the result as JSON.
+- Replay reports its result when stopped by a signal, and says when a variable the recording needs isn't set.
+- Cassette format 0.6; older cassettes still load and replay. **Library:** `ReplayReport` has `unverified`; new `isClean`.
+
 ## 0.3.1
 - **Security:** key-based redaction now covers JSON returned as text, and secrets in the server's command line are redacted. See SECURITY.md if you have shared cassettes.
 - `--oauth` revokes its tokens when the recording ends, if the server supports it, and says so if it can't.

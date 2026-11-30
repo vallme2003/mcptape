@@ -18,6 +18,8 @@ export interface RedactionConfig {
   keys: string[];
   /** Whether `keys` also apply to JSON inside strings, which is how most tools return it. Since 0.5. */
   keysInText?: boolean;
+  /** Whether a value equal to a named environment variable is labelled as that variable even under a sensitive key. Since 0.6. */
+  envFirst?: boolean;
 }
 
 export const DEFAULT_RULES: RedactionRule[] = [
@@ -84,6 +86,7 @@ export function defaultConfig(opts: { pii?: boolean } = {}): RedactionConfig {
     env: [],
     keys: [...DEFAULT_KEYS, ...(opts.pii ? PII_KEYS : [])],
     keysInText: true,
+    envFirst: true,
   };
 }
 
@@ -95,6 +98,8 @@ export class Redactor {
   private readonly literals: { label: string; value: string }[];
   private readonly keys: Set<string>;
   private readonly keyInText: RegExp | undefined;
+  private readonly exact: Map<string, string>;
+  private noted: Set<string> | undefined;
 
   readonly config: RedactionConfig;
 
@@ -108,6 +113,8 @@ export class Redactor {
       .map((name) => ({ label: `env:${name}`, value: env[name] ?? "" }))
       .filter((l) => l.value.length >= MIN_LITERAL)
       .sort((a, b) => b.value.length - a.value.length);
+    // As a whole value, even a short one is unambiguous.
+    this.exact = new Map(config.envFirst ? config.env.filter((n) => env[n]).map((n) => [env[n]!, `env:${n}`]) : []);
     this.keys = new Set(config.keys.map((k) => k.toLowerCase()));
     if (config.keysInText && config.keys.length) {
       const names = config.keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
@@ -120,13 +127,15 @@ export class Redactor {
   }
 
   string(s: string): string {
-    let out = this.keyInText ? redactKeysInText(s, this.keyInText) : s;
+    const keysInText = (t: string) => (this.keyInText ? redactKeysInText(t, this.keyInText, (key, v) => this.hide(`key:${key}`, v)) : t);
+    let out = this.config.envFirst ? s : keysInText(s);
     for (const { label, value } of this.literals) {
       if (out.includes(value)) out = out.split(value).join(placeholder(label));
     }
+    if (this.config.envFirst) out = keysInText(out);
     for (const { label, re } of this.rules) {
       re.lastIndex = 0;
-      out = out.replace(re, placeholder(label));
+      out = out.replace(re, (match) => this.hide(label, match));
     }
     return out;
   }
@@ -135,13 +144,36 @@ export class Redactor {
     return this.walk(v) as T;
   }
 
+  /**
+   * Like {@link value}, also returning the labels of what was redacted without
+   * being checked against anything: not a named environment variable, and not
+   * a placeholder the recording itself supplied.
+   */
+  noting<T>(v: T): { value: T; unchecked: string[] } {
+    this.noted = new Set();
+    try {
+      const value = this.value(v);
+      return { value, unchecked: [...this.noted].sort() };
+    } finally {
+      this.noted = undefined;
+    }
+  }
+
+  private hide(label: string, value: string): string {
+    const known = this.exact.get(value);
+    if (known) return placeholder(known);
+    if (PLACEHOLDER.test(value)) return this.config.envFirst && value.startsWith("[REDACTED:env:") ? value : placeholder(label);
+    this.noted?.add(label);
+    return placeholder(label);
+  }
+
   private walk(v: unknown): unknown {
     if (typeof v === "string") return this.string(v);
     if (Array.isArray(v)) return v.map((x) => this.walk(x));
     if (v && typeof v === "object") {
       const out: Record<string, unknown> = {};
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-        out[k] = typeof x === "string" && this.keys.has(k.toLowerCase()) ? placeholder(`key:${k}`) : this.walk(x);
+        out[k] = typeof x === "string" && this.keys.has(k.toLowerCase()) ? this.hide(`key:${k}`, x) : this.walk(x);
       }
       return out;
     }
@@ -180,7 +212,7 @@ export function redactCommand(command: string[], redactor: Redactor): string[] {
  * exactly as it was. JSON nested in JSON strings has its quotes escaped:
  * 1, 3, 7… backslashes at depth 1, 2, 3….
  */
-function redactKeysInText(s: string, key: RegExp): string {
+function redactKeysInText(s: string, key: RegExp, hide: (key: string, value: string) => string): string {
   let out = "";
   let from = 0;
   key.lastIndex = 0;
@@ -201,11 +233,13 @@ function redactKeysInText(s: string, key: RegExp): string {
     }
     // Cut off before the closing quote: the rest is still the value.
     if (end === -1) end = s.length;
-    out += s.slice(from, start) + placeholder(`key:${m[2]}`);
+    out += s.slice(from, start) + hide(m[2], s.slice(start, end));
     from = key.lastIndex = end;
   }
   return from === 0 ? s : out + s.slice(from);
 }
+
+const PLACEHOLDER = /^\[REDACTED:[^\]]+\]$/;
 
 export function placeholder(label: string): string {
   return `[REDACTED:${label}]`;

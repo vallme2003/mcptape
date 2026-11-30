@@ -11,6 +11,8 @@ export interface ReplayOptions extends SessionOptions {
   output?: Writable;
   /** How long to wait for the client to answer a replayed server request (sampling, elicitation). */
   serverRequestTimeoutMs?: number;
+  /** Finish early, as if the client had closed stdin. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -18,7 +20,12 @@ export interface ReplayOptions extends SessionOptions {
  * time in arrival order, which is what keeps replay deterministic.
  * Resolves with a report once the client closes stdin.
  */
-export function replay(cassette: Cassette, opts: ReplayOptions = {}): Promise<ReplayReport> {
+export async function replay(cassette: Cassette, opts: ReplayOptions = {}): Promise<ReplayReport> {
+  return (await replaySession(cassette, opts)).report();
+}
+
+/** {@link replay}, resolving with the finished session. */
+export function replaySession(cassette: Cassette, opts: ReplayOptions = {}): Promise<ReplaySession> {
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
   const session = new ReplaySession(cassette, opts);
@@ -54,11 +61,13 @@ export function replay(cassette: Cassette, opts: ReplayOptions = {}): Promise<Re
     }
   });
 
-  return new Promise((resolve) =>
-    input.on("end", async () => {
+  return new Promise((resolve) => {
+    const finish = async () => {
       answers.close();
       await queue;
-      resolve(session.report());
-    }),
-  );
+      resolve(session);
+    };
+    input.on("end", finish);
+    opts.signal?.addEventListener("abort", finish);
+  });
 }

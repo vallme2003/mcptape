@@ -94,7 +94,9 @@ mcptape replay tape.json --http --port 7333
 - Server notifications and requests recorded during a call are replayed before its response. Replayed server requests (sampling, elicitation) wait for the client's answer.
 - In the 2026-07-28 protocol, servers ask through `input_required` results instead. The client's answers may differ from the recorded ones. `subscriptions/listen` streams replay each change after the call that came before it.
 - A request is only answered from a recording of the same protocol era (2026-07-28 or earlier).
-- `--strict` exits 3 if any request had no recording or any recorded call was never made. Use it to catch an agent that silently skipped a step.
+- `--strict` exits 3 if any request had no recording or was [unverified](#checking-secrets-on-replay), or any recorded call was never made. Use it to catch an agent that silently skipped a step.
+- `--report result.json` writes the result to a file, with `"ok": true` when there is nothing to look at. Agents tend to hide what their servers print, so this is the easiest way to see it.
+- `--strict` tells you that behavior changed, not that it is wrong. Record the new behavior and use `diff` to decide.
 - `--realtime` waits each response's recorded latency, for testing timeouts and spinners.
 
 ### `diff`
@@ -142,6 +144,19 @@ Redaction runs at record time, so secrets never reach the disk. It is on by defa
 - **Yours:** `--redact <regex>`, `--redact-env NAME` (the value of an environment variable) and `--redact-key <key>`.
 
 Each secret becomes a labelled placeholder such as `[REDACTED:github-token]`. The cassette stores the rules but never the secret values. Replay applies the same rules to incoming requests, so a request that carries a real token still matches its recording. Use `--no-redact` to turn redaction off.
+
+### Checking secrets on replay
+
+A redacted value can't be compared, so by itself replay can't tell the recorded password from one the agent made up. mcptape reports such a call as **unverified**, and `--strict` fails. To have the value checked, name the variable that holds it when you record:
+
+```sh
+DB_PASSWORD=… mcptape record tape.json --redact-env DB_PASSWORD -- <server>
+DB_PASSWORD=anything mcptape replay tape.json --strict
+```
+
+On replay, the agent must send whatever `DB_PASSWORD` holds. It doesn't have to be the real secret, so CI can use a stand-in. Nothing derived from the secret is stored in the cassette. If you don't need the check, use `--accept-redacted <label>` (for example `key:password`, or `all`).
+
+HTTP headers are never recorded, so replay doesn't check `Authorization` headers.
 
 > **Cassettes can contain personal data.** By default, redaction covers secrets only: names, email addresses and account details that a tool returns are saved as they are. `--redact-pii` also redacts email addresses, phone numbers, IP addresses and fields such as `username`. It can't recognize names, postal addresses or other free text; use `--redact` and `--redact-key` for those.
 

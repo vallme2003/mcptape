@@ -93,3 +93,46 @@ test("usage errors exit 2 with a message", async () => {
   assert.equal(missing.code, 2);
   assert.match(missing.stderr, /cannot read cassette/);
 });
+
+test("--report writes the result, replaces an old one, and ignores discovery probes", async () => {
+  const path = await tempPath();
+  const report = await tempPath("report.json");
+  const read = async () => JSON.parse(await readFile(report, "utf8"));
+  await run(["record", path, ...server], SESSION);
+  await run(["replay", path, "--report", report], SESSION);
+  assert.equal((await read()).ok, true);
+  await run(["auto", path, "--report", report], SESSION.split("\n")[0] + "\n");
+  const r = await read();
+  assert.deepEqual([r.ok, r.unused.length], [false, 1]);
+  await run(["replay", path, "--report", report], lines({ jsonrpc: "2.0", id: 1, method: "server/discover", params: {} }));
+  assert.ok(!existsSync(report), "a probe says nothing about the agent, and the old report is gone");
+});
+
+test("an unverified login fails --strict, and --accept-redacted allows it", async () => {
+  const path = await tempPath();
+  const login = (password: string) => lines({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami", arguments: { password } } });
+  await run(["record", path, ...server], login("real"));
+  const r = await run(["replay", path, "--strict"], login("invented"));
+  assert.equal(r.code, 3);
+  assert.match(r.stderr, /1 unverified[^]*key:password[^]*--redact-env/);
+  assert.equal((await run(["replay", path, "--strict", "--accept-redacted", "key:password"], login("invented"))).code, 0);
+
+  await run(["record", path, "--redact-env", "PW", ...server], login("real"), { PW: "real" });
+  assert.equal((await run(["replay", path, "--strict"], login("dummy"), { PW: "dummy" })).code, 0);
+  const unset = await run(["replay", path, "--strict"], login("real"));
+  assert.equal(unset.code, 3);
+  assert.match(unset.stderr, /PW is not set/);
+});
+
+test("replay reports when stopped by a signal", { skip: process.platform === "win32" }, async () => {
+  const path = await tempPath();
+  const report = await tempPath("report.json");
+  await run(["record", path, ...server], SESSION);
+  const p = spawn(process.execPath, ["--no-warnings", CLI, "replay", path, "--report", report]);
+  p.stdin.write(SESSION);
+  let out = "";
+  await new Promise<void>((r) => p.stdout.on("data", (d) => ((out += d), /"id":2/.test(out) && r())));
+  p.kill("SIGTERM");
+  await new Promise((r) => p.on("close", r));
+  assert.equal(JSON.parse(await readFile(report, "utf8")).ok, true);
+});

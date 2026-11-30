@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canonical, interactions, readCassette, type JsonRpcMessage } from "../src/cassette.ts";
 import { record } from "../src/record.ts";
+import { defaultConfig } from "../src/redact.ts";
 import { NO_RECORDING, replay } from "../src/replay.ts";
+import { formatReport, isClean } from "../src/session.ts";
 import { call, drive, INIT, INITIALIZED, SERVER, tempPath, textOf } from "./helpers.ts";
 
 async function recordSession(messages: JsonRpcMessage[], onServerRequest?: (m: JsonRpcMessage) => unknown) {
@@ -109,4 +111,39 @@ test("record fails for a command that cannot be started", async () => {
     drive((input, output) => record({ cassettePath: path, command: ["mcptape-no-such-binary"], input, output }), []),
     /cannot start/,
   );
+});
+
+test("a redacted value replay can't check is reported, and invented ones can't pass as the recorded one", async () => {
+  const REAL = "real-value-123";
+  const login = (password: string) => call("whoami", { password });
+  const recordWith = async (env: string[]) => {
+    const path = await tempPath();
+    await drive(
+      (input, output) =>
+        record({ cassettePath: path, command: [process.execPath, SERVER], input, output, env: { ...process.env, PW: REAL }, redaction: { ...defaultConfig(), env } }),
+      [INIT, login(REAL)],
+    );
+    return readCassette(path);
+  };
+  const run = async (cassette: Awaited<ReturnType<typeof readCassette>>, password: string, opts = {}) => {
+    const r = replayer(cassette, opts);
+    const { responses } = await drive(r.start, [INIT, login(password)]);
+    return { error: responses[1].error?.code, report: r.report() };
+  };
+
+  const undeclared = await recordWith([]);
+  const guessed = await run(undeclared, "invented");
+  assert.deepEqual(guessed.report.unverified.map((u) => u.labels), [["key:password"]]);
+  assert.equal(isClean(guessed.report), false);
+  assert.doesNotMatch(JSON.stringify(guessed.report) + formatReport(guessed.report), /invented/, "reports don't hold the value");
+  assert.equal(isClean((await run(undeclared, "invented", { acceptRedacted: ["key:password"] })).report), true);
+  assert.equal(isClean((await run(undeclared, "invented", { acceptRedacted: ["all"] })).report), true);
+  assert.equal(isClean((await run(undeclared, "invented", { acceptRedacted: ["key:other"] })).report), false);
+
+  const declared = await recordWith(["PW"]);
+  assert.ok(!JSON.stringify(declared).includes(REAL));
+  assert.equal(isClean((await run(declared, REAL, { env: { PW: REAL } })).report), true);
+  assert.equal(isClean((await run(declared, "dummy", { env: { PW: "dummy" } })).report), true, "a stand-in is enough");
+  assert.equal((await run(declared, "invented", { env: { PW: REAL } })).error, NO_RECORDING);
+  assert.equal((await run(declared, REAL, { env: {} })).error, NO_RECORDING);
 });

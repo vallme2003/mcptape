@@ -37,6 +37,8 @@ export interface SessionOptions {
   /** Wait each response's recorded latency before sending it. */
   realtime?: boolean;
   env?: NodeJS.ProcessEnv;
+  /** Redaction labels (`key:password`, `github-token`, …) whose values need no checking, or `all`. */
+  acceptRedacted?: string[];
 }
 
 /** What to send back for one client request. */
@@ -59,6 +61,11 @@ export interface Reply {
 export interface ReplayReport {
   matched: number;
   unmatched: { method: string; params: unknown }[];
+  /**
+   * Matched, but only because both values are redacted: replay can't tell the
+   * recorded secret from another one. `labels` says which.
+   */
+  unverified: { method: string; params: unknown; labels: string[] }[];
   /** Recorded requests that the replayed client never sent. */
   unused: { method: string; params: unknown }[];
 }
@@ -88,12 +95,16 @@ export class ReplaySession {
   private readonly open = new Set<OpenSubscription>();
   private readonly redactor: Redactor;
   private readonly unmatched: ReplayReport["unmatched"] = [];
+  private readonly unverified: ReplayReport["unverified"] = [];
+  private readonly accepted: Set<string>;
+  private readonly methods = new Set<string>();
   private readonly opts: SessionOptions;
   private serverRequestSeq = 0;
   private cassette: Cassette;
 
   constructor(cassette: Cassette, opts: SessionOptions = {}) {
     this.opts = opts;
+    this.accepted = new Set(opts.acceptRedacted);
     this.cassette = cassette;
     this.redactor = cassette.redaction ? new Redactor(cassette.redaction, opts.env) : Redactor.none();
     const t = timeline(cassette);
@@ -113,12 +124,14 @@ export class ReplaySession {
   handle(msg: JsonRpcMessage): Reply | undefined {
     if (!msg.method || msg.id === undefined || msg.id === null) return undefined;
     const id = msg.id;
+    this.methods.add(msg.method);
     const params = this.redactor.value(msg.params);
     if (msg.method === "subscriptions/listen") return this.listen(id, params);
 
     const hit = this.match(msg.method, params);
     if (!hit) return this.miss(id, msg.method, params);
     this.consumed.add(hit);
+    this.check(msg.method, msg.params, params);
     const local = (ms: JsonRpcMessage[]) => ms.flatMap((m) => this.localize(m, hit, params));
     const base = { before: local(hit.during), after: local(hit.after), matched: true };
     if (this.cancelled.has(hit)) return { ...base, delayMs: 0, sent: () => {} };
@@ -131,14 +144,28 @@ export class ReplaySession {
     };
   }
 
+  /** Whether all this client did was ask which protocol the server speaks. */
+  get probeOnly(): boolean {
+    return this.methods.size === 1 && this.methods.has("server/discover");
+  }
+
   report(): ReplayReport {
     return {
+      unverified: [...this.unverified],
       matched: this.consumed.size,
       unmatched: [...this.unmatched],
       unused: this.all
         .filter((it) => !this.consumed.has(it) && !MATCH_BY_METHOD.has(it.method))
         .map((it) => ({ method: it.method, params: it.params ?? null })),
     };
+  }
+
+  private check(method: string, raw: unknown, redacted: unknown): void {
+    if (MATCH_BY_METHOD.has(method) || !raw || typeof raw !== "object") return;
+    // Neither of these takes part in matching.
+    const { _meta, inputResponses, ...compared } = raw as Record<string, unknown>;
+    const labels = this.redactor.noting(compared).unchecked.filter((l) => !this.accepted.has(l) && !this.accepted.has("all"));
+    if (labels.length) this.unverified.push({ method, params: redacted ?? null, labels });
   }
 
   /**
@@ -288,10 +315,20 @@ export async function play(
 }
 
 export function formatReport(r: ReplayReport): string {
-  const lines = [`mcptape replay: ${r.matched} matched, ${r.unmatched.length} unmatched, ${r.unused.length} unused`];
+  const unverified = r.unverified.length ? `, ${r.unverified.length} unverified` : "";
+  const lines = [`mcptape replay: ${r.matched} matched, ${r.unmatched.length} unmatched, ${r.unused.length} unused${unverified}`];
   for (const u of r.unmatched) lines.push(`  unmatched: ${u.method} ${canonical(u.params)}`);
   for (const u of r.unused) lines.push(`  unused:    ${u.method} ${canonical(u.params)}`);
+  for (const u of r.unverified) lines.push(`  unverified: ${u.method} ${canonical(u.params)} (${u.labels.join(", ")})`);
+  if (r.unverified.length) {
+    lines.push("  Unverified values are redacted, so replay can't tell the recorded one from another. Record with --redact-env <NAME> to check them, or pass --accept-redacted <label>.");
+  }
   return lines.join("\n") + "\n";
+}
+
+/** Nothing was missing, left over or unverified. */
+export function isClean(r: ReplayReport): boolean {
+  return r.unmatched.length === 0 && r.unused.length === 0 && r.unverified.length === 0;
 }
 
 /** Results differ between eras (`resultType`, for one), so a request is only answered from its own. */

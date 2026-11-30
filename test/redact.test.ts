@@ -129,3 +129,29 @@ test("secrets in the server's command line are redacted, ordinary arguments kept
   assert.deepEqual(redactCommand(cmd, r), want);
   assert.deepEqual(redactCommand(want, r), want, "redacting twice changes nothing");
 });
+
+test("a value is checked against a named variable even under a sensitive key or in JSON text", () => {
+  const cfg = { ...defaultConfig(), env: ["DB_PASSWORD", "PIN"] };
+  const at = (env: NodeJS.ProcessEnv) => new Redactor(cfg, env);
+  const r = at({ DB_PASSWORD: "real-value-1", PIN: "12" });
+  const X = "[REDACTED:env:DB_PASSWORD]";
+  for (const [given, want] of [
+    [{ password: "real-value-1" }, { password: X }],
+    [{ password: "12" }, { password: "[REDACTED:env:PIN]" }],
+    ['{"password":"real-value-1"}', `{"password":"${X}"}`],
+    ["use real-value-1 here", `use ${X} here`],
+    [{ password: X }, { password: X }],
+  ]) {
+    assert.deepEqual(r.noting(given), { value: want, unchecked: [] });
+    assert.deepEqual(at({ DB_PASSWORD: "dummy-in-ci", PIN: "9" }).value(JSON.parse(JSON.stringify(given).replaceAll("real-value-1", "dummy-in-ci").replace('"12"', '"9"'))), want, "a stand-in works the same");
+  }
+  assert.deepEqual(r.noting({ password: "invented", q: "n 12" }), { value: { password: "[REDACTED:key:password]", q: "n 12" }, unchecked: ["key:password"] });
+  assert.deepEqual(r.noting('{"api_key":"invented"}').unchecked, ["key:api_key"]);
+  assert.deepEqual(r.noting("ghp_abcdefghijklmnopqrstuvwxyz0123456789").unchecked, ["github-token"]);
+  assert.deepEqual(r.noting({ password: "[REDACTED:key:password]" }).unchecked, [], "supplied by the recording");
+});
+
+test("cassettes from before 0.6 redact named variables under sensitive keys as they did", () => {
+  const { envFirst: _, ...old } = { ...defaultConfig(), env: ["P"] };
+  assert.deepEqual(new Redactor(old, { P: "real-value-1" }).value({ password: "real-value-1" }), { password: "[REDACTED:key:password]" });
+});
